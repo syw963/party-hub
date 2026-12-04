@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0f1118">
+<title>Fence Party</title>
+<style>
+  :root { --bg: #0f1118; --panel: #1c1f2b; --line: #2f3346; --text: #f4f2ea; --dim: #9a9fb3; --me: #2f8bff; --gold: #ffd23a;
+    --font: ui-rounded, "SF Pro Rounded", "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); font-family: var(--font); overflow: hidden; overscroll-behavior: none; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  .screen { position: fixed; inset: 0; display: none; }
+  .screen.on { display: flex; }
+  .center { flex-direction: column; align-items: center; justify-content: center; gap: 18px; padding: max(20px, env(safe-area-inset-top)) 24px max(20px, env(safe-area-inset-bottom)); text-align: center; overflow-y: auto; }
+  h1 { margin: 0; font-size: clamp(34px, 10vw, 52px); line-height: .9; font-weight: 900; font-style: italic; }
+  h1 span { display: block; color: var(--gold); }
+  .sub { margin: 0; color: var(--dim); font-size: 16px; }
+  input { width: min(360px, 100%); height: 58px; border-radius: 16px; border: 2px solid var(--line); background: var(--panel); color: var(--text); font: 700 22px var(--font); text-align: center; outline: none; -webkit-user-select: text; user-select: text; touch-action: manipulation; }
+  button { touch-action: manipulation; }
+  .big { width: min(360px, 100%); height: 58px; border: 0; border-radius: 16px; background: #ff3d5a; color: #fff; font: 900 21px var(--font); box-shadow: 0 6px 0 #a3162d; }
+  .big:active { transform: translateY(4px); box-shadow: 0 2px 0 #a3162d; }
+  .big:disabled { background: #33374a; box-shadow: 0 6px 0 #222536; color: #7d8096; }
+  .link { background: none; border: 0; color: var(--dim); font: 600 15px var(--font); text-decoration: underline; padding: 8px; }
+  .msg { min-height: 20px; margin: 0; color: var(--gold); font-weight: 700; }
+  .me { display: inline-flex; align-items: center; gap: 8px; font-weight: 800; font-size: 18px; }
+  .dot { width: 14px; height: 14px; border-radius: 50%; background: var(--me); }
+  .pos { font-size: 46px; font-weight: 900; font-style: italic; }
+  .vs { display: flex; gap: 12px; width: min(380px, 100%); }
+  .cheer { flex: 1; height: 92px; border: 0; border-radius: 18px; color: #fff; font: 900 18px var(--font); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }
+  .cheer b { font-size: 28px; }
+  .cheer:active { transform: scale(.96); filter: brightness(1.2); }
+  .note { font-size: 13px; color: var(--dim); line-height: 1.6; max-width: 380px; }
+
+  /* 컨트롤러 */
+  #ctl { flex-direction: row; }
+  .zone { position: relative; flex: 1; height: 100%; touch-action: none; overflow: hidden; }
+  #zl { background: linear-gradient(90deg, rgba(255,255,255,.02), rgba(255,255,255,.05)); border-right: 2px solid var(--line); }
+  #zr { background: rgba(255,255,255,.02); }
+  .top { position: absolute; top: max(8px, env(safe-area-inset-top)); left: 0; right: 0; display: flex; justify-content: center; align-items: center; gap: 10px; pointer-events: none; z-index: 3; font-weight: 900; font-size: 18px; }
+  .top .sc { font-size: 26px; min-width: 26px; text-align: center; }
+  .top .nm { max-width: 26vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ghint { position: absolute; bottom: max(10px, env(safe-area-inset-bottom)); left: 10px; right: 10px; text-align: center; font-size: 12.5px; color: var(--dim); line-height: 1.5; pointer-events: none; }
+  .ghint b { color: var(--text); }
+  .stick { position: absolute; width: 130px; height: 130px; margin: -65px 0 0 -65px; border-radius: 50%; border: 3px solid rgba(255,255,255,.18); display: none; pointer-events: none; }
+  .stick.on { display: block; }
+  .knob { position: absolute; left: 50%; top: 50%; width: 58px; height: 58px; margin: -29px 0 0 -29px; border-radius: 50%; background: var(--me); opacity: .85; }
+  .arrows { position: absolute; top: 50%; left: 0; right: 0; transform: translateY(-50%); display: flex; justify-content: space-between; padding: 0 16px; font-size: 15px; font-weight: 800; color: rgba(255,255,255,.28); pointer-events: none; }
+  .lines { position: absolute; right: 16px; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; gap: 10px; pointer-events: none; }
+  .lines div { width: 54px; height: 16px; border-radius: 8px; background: rgba(255,255,255,.1); font-size: 11px; line-height: 16px; text-align: center; color: rgba(255,255,255,.4); font-weight: 800; }
+  .lines div.on { background: var(--me); color: #fff; }
+  .chg { position: absolute; width: 140px; height: 140px; margin: -70px 0 0 -70px; pointer-events: none; display: none; }
+  .chg.on { display: block; }
+  .chg circle { fill: none; stroke-width: 10; }
+  .rtxt { position: absolute; left: 0; right: 70px; top: 50%; transform: translateY(-50%); text-align: center; font-size: 16px; color: rgba(255,255,255,.3); font-weight: 800; line-height: 1.7; pointer-events: none; }
+  #toast { position: fixed; left: 0; right: 0; top: 40%; text-align: center; font-size: 30px; font-weight: 900; font-style: italic; pointer-events: none; opacity: 0; transition: opacity .3s; z-index: 5; text-shadow: 0 3px 0 rgba(0,0,0,.6); }
+  #toast.on { opacity: 1; transition: none; }
+  #flash { position: fixed; inset: 0; pointer-events: none; opacity: 0; transition: opacity .3s; z-index: 4; }
+  #flash.on { opacity: .55; transition: none; }
+  #state { position: absolute; top: 46px; left: 0; right: 0; text-align: center; font-size: 14px; color: var(--gold); font-weight: 800; pointer-events: none; z-index: 3; }
+  #net { position: fixed; top: 0; left: 0; right: 0; background: #ff3d5a; color: #fff; text-align: center; font-size: 13px; padding: 4px; display: none; z-index: 9; }
+  #net.on { display: block; }
+  .haptic { position: fixed; left: -100px; top: -100px; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="net">연결이 끊겼어요. 다시 붙는 중…</div>
+<div id="flash"></div>
+<div id="toast"></div>
+<label class="haptic" id="hapl" for="hap"></label>
+
+<section class="screen center on" id="scr-join">
+  <h1>FENCE <span>PARTY</span></h1>
+  <p class="sub" id="join-sub">닉네임을 정하고 참가하세요</p>
+  <input id="name" maxlength="12" placeholder="닉네임" autocomplete="off">
+  <button class="big" id="go">참가하기</button>
+  <p class="msg" id="msg"></p>
+</section>
+
+<section class="screen center" id="scr-wait">
+  <div class="me"><span class="dot" id="mydot"></span><span id="myname"></span></div>
+  <div class="pos" id="pos"></div>
+  <p class="sub" id="wait-sub"></p>
+  <div class="vs" id="cheers">
+    <button class="cheer" id="cheerL"><b>👏</b><span></span></button>
+    <button class="cheer" id="cheerR"><b>👏</b><span></span></button>
+  </div>
+  <p class="note">기다리는 동안 응원 버튼을 누르면 큰 화면 관중이 들썩여요.<br>내 차례가 되면 폰이 저절로 컨트롤러로 바뀌어요. <b>가로</b>로 잡으면 편해요.</p>
+  <button class="link" id="leave">나가기</button>
+</section>
+
+<section class="screen" id="scr-ctl">
+  <div class="zone" id="zl">
+    <div class="arrows" id="arrows"></div>
+    <div class="stick" id="stick"><div class="knob" id="knob"></div></div>
+    <div class="ghint"><b>왼쪽 엄지</b>: 앞뒤로 걷기</div>
+  </div>
+  <div class="zone" id="zr">
+    <div class="rtxt" id="rtxt"></div>
+    <div class="lines" id="lines"><div>위</div><div>가운데</div><div>아래</div></div>
+    <svg class="chg" id="chg" viewBox="0 0 140 140"><circle cx="70" cy="70" r="60" stroke="rgba(255,255,255,.15)"></circle><circle id="chgArc" cx="70" cy="70" r="60" stroke="#fff" stroke-dasharray="377" stroke-dashoffset="377" transform="rotate(-90 70 70)"></circle></svg>
+    <div class="ghint"><b>탭</b> 찌르기 · <b>꾹→떼기</b> 강한 찌르기 · <b>뒤로 쓸기</b> 막기 · <b>위/아래</b> 칼 높이</div>
+  </div>
+  <div class="top" id="top"></div>
+  <div id="state"></div>
+</section>
+
+<script src="/hub.js"></script>
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var store = { get: function (k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }, set: function (k, v) { try { localStorage.setItem(k, v); } catch (e) { /* 무시 */ } } };
+  var key = store.get('fence_key');
+  if (!key) { key = ''; var cs = 'abcdefghijklmnopqrstuvwxyz0123456789'; for (var i = 0; i < 24; i++) key += cs[Math.floor(Math.random() * cs.length)]; store.set('fence_key', key); }
+  var HUB = window.HUB || null;
+  var ws = null, retry = 0, me = null, st = null, hubTried = false;
+  $('name').value = (HUB && HUB.name) || store.get('fence_name');
+
+  // ---------- 진동 · 번쩍임 ----------
+  // 안드로이드: navigator.vibrate로 상황마다 다른 무늬.
+  // 아이폰: vibrate가 없음. iOS 17.4~26.4 사파리는 스위치(input switch)를 누르면 '틱'이 오는데, 손가락으로 누른 그 순간에만 됨
+  //        → 내가 찌르기 · 막기를 누를 때만 '틱'. 맞았다 · 막혔다는 화면 번쩍임 + 큰 화면 소리로 알려 줌.
+  var canVibe = typeof navigator.vibrate === 'function';
+  var hap = null;
+  if (!canVibe && 'switch' in HTMLInputElement.prototype) { hap = document.createElement('input'); hap.type = 'checkbox'; hap.id = 'hap'; hap.setAttribute('switch', ''); hap.className = 'haptic'; document.body.appendChild(hap); }
+  function tick() { if (canVibe) { try { navigator.vibrate(12); } catch (e) { /* 무시 */ } } else if (hap) { try { $('hapl').click(); } catch (e) { /* 무시 */ } } }
+  function vibe(p) { if (canVibe) try { navigator.vibrate(p); } catch (e) { /* 무시 */ } }
+  var toastT = 0;
+  function toast(text, color, ms) { var t = $('toast'); t.textContent = text; t.style.color = color || '#fff'; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(function () { t.classList.remove('on'); }, ms || 700); }
+  function flash(color) { var f = $('flash'); f.style.background = color; f.classList.add('on'); setTimeout(function () { f.classList.remove('on'); }, 90); }
+  var FX = {
+    hit: { v: [60, 40, 120], c: null, t: '1점!' },
+    hurt: { v: [280], c: '#ff3d5a', t: '찔렸어요' },
+    broken: { v: [200, 60, 200], c: '#ff3d5a', t: '가드 브레이크 당함' },
+    blocked: { v: [25], c: '#ffffff', t: '막혔어요' },
+    block_ok: { v: [18], c: '#9fb6ff', t: '막았어요' },
+    parried: { v: [90, 40, 90, 40, 120], c: '#ff8a1a', t: '패리 당함!' },
+    parry_ok: { v: [30, 30, 70], c: '#ffd23a', t: '패리 성공! 지금 찔러요' }
+  };
+  function onFx(k) { var f = FX[k]; if (!f) return; vibe(f.v); flash(f.c || (me && me.color) || '#fff'); toast(f.t, f.c || (me && me.color), k === 'parry_ok' ? 650 : 800); }
+
+  // ---------- 서버 ----------
+  function send(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
+  function connect() {
+    ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+    ws.onopen = function () { retry = 0; $('net').classList.remove('on'); if (HUB && HUB.token) send({ t: 'auth', hub: HUB.token }); send({ t: 'hello', key: key }); };
+    ws.onmessage = function (ev) {
+      var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+      if (m.t === 'you') {
+        if (m.id) { me = m; document.documentElement.style.setProperty('--me', m.color); }
+        else { me = null; st = null; if (HUB && HUB.name && !hubTried) { hubTried = true; $('name').value = HUB.name; join(); } }
+        render();
+      } else if (m.t === 'me') { var was = st; st = m; if (was && was.phase !== 'fight' && m.phase === 'fight' && m.side) vibe(40); render(); }
+      else if (m.t === 'fx') onFx(m.k);
+      else if (m.t === 'error') { $('msg').textContent = m.code === 'full' ? '자리가 다 찼어요 (최대 8명)' : '닉네임을 확인해 주세요'; }
+    };
+    ws.onclose = function () { $('net').classList.add('on'); retry = Math.min(retry + 1, 6); setTimeout(connect, 400 * retry); };
+  }
+  function join() {
+    var n = $('name').value.trim(); if (!n) { $('msg').textContent = '닉네임을 써 주세요'; return; }
+    store.set('fence_name', n); if (HUB && HUB.setName) HUB.setName(n);
+    send({ t: 'join', key: key, name: n });
+  }
+  $('go').onclick = function () { join(); if (navigator.wakeLock) navigator.wakeLock.request('screen').catch(function () {}); };
+  $('leave').onclick = function () { send({ t: 'leave' }); };
+  $('cheerL').onclick = function () { send({ t: 'cheer', side: 'L' }); vibe(10); };
+  $('cheerR').onclick = function () { send({ t: 'cheer', side: 'R' }); vibe(10); };
+  connect();
+
+  function show(id) { ['scr-join', 'scr-wait', 'scr-ctl'].forEach(function (s) { $(s).classList.toggle('on', s === id); }); }
+  var line = 1, face = 1;
+  function render() {
+    if (!me) return show('scr-join');
+    $('myname').textContent = me.name; $('mydot').style.background = me.color;
+    if (!st) return show('scr-wait');
+    if (st.side) {
+      face = st.side === 'L' ? 1 : -1; line = st.line;
+      var o = st.opp || { name: '', color: '#fff', score: 0 };
+      var a = [me.name, st.score, me.color], b = [o.name, o.score, o.color];
+      var Lp = st.side === 'L' ? a : b, Rp = st.side === 'L' ? b : a;
+      var top = $('top'); top.textContent = '';
+      [[Lp[0], 'nm', Lp[2]], [Lp[1], 'sc', Lp[2]], [':', '', '#9a9fb3'], [Rp[1], 'sc', Rp[2]], [Rp[0], 'nm', Rp[2]]].forEach(function (x) { var s = document.createElement('span'); s.className = x[1]; s.textContent = x[0]; s.style.color = x[2]; top.appendChild(s); });
+      $('arrows').innerHTML = face > 0 ? '<span>◀ 뒤로</span><span>앞으로 ▶</span>' : '<span>◀ 앞으로</span><span>뒤로 ▶</span>';
+      $('rtxt').innerHTML = face > 0 ? '◀ 쓸면 막기' : '쓸면 막기 ▶';
+      $('state').textContent = st.phase === 'ready' ? '준비…' : st.phase === 'touch' ? '' : st.phase === 'over' ? (st.last ? st.last.name + ' 승리!' : '') : '';
+      paintLines();
+      return show('scr-ctl');
+    }
+    // 기다리는 중
+    show('scr-wait');
+    $('pos').textContent = st.phase === 'lobby' ? '대기실' : st.next ? '다음 차례!' : st.pos >= 2 ? (st.pos - 1) + '번째' : '대기 중';
+    $('wait-sub').textContent = st.phase === 'lobby' ? (st.n < 2 ? '한 명 더 들어오면 시작할 수 있어요' : '큰 화면에서 시작을 누르면 시작해요') : (me.name + ' · ' + (st.wins || 0) + '승');
+    var F = st.fight;
+    $('cheers').style.display = F && st.phase !== 'lobby' ? '' : 'none';
+    if (F) ['L', 'R'].forEach(function (s, i) { var b = $('cheer' + s); b.style.background = F[i].color; b.querySelector('span').textContent = F[i].name + ' ' + F[i].score; });
+  }
+  function paintLines() { var d = $('lines').children; for (var i = 0; i < 3; i++) d[i].classList.toggle('on', i === line); }
+
+  // ---------- 왼쪽: 떠 있는 스틱 (앞뒤만) ----------
+  var stickId = null, sx = 0, sy = 0, mv = 0, mvAt = 0;
+  var zl = $('zl'), zr = $('zr');
+  function setMv(v) { if (v !== mv || Date.now() - mvAt > 400) { mv = v; mvAt = Date.now(); send({ t: 'in', mv: v }); } }
+  zl.addEventListener('pointerdown', function (e) {
+    e.preventDefault(); if (stickId !== null) return;
+    stickId = e.pointerId; try { zl.setPointerCapture(e.pointerId); } catch (x) { /* 무시 */ }
+    var r = zl.getBoundingClientRect(); sx = e.clientX - r.left; sy = e.clientY - r.top;
+    var s = $('stick'); s.style.left = sx + 'px'; s.style.top = sy + 'px'; s.classList.add('on'); $('knob').style.transform = '';
+  });
+  zl.addEventListener('pointermove', function (e) {
+    if (e.pointerId !== stickId) return;
+    var r = zl.getBoundingClientRect(), dx = Math.max(-50, Math.min(50, e.clientX - r.left - sx));
+    $('knob').style.transform = 'translateX(' + dx + 'px)';
+    setMv(dx > 16 ? 1 : dx < -16 ? -1 : 0);
+  });
+  function stickEnd(e) { if (e.pointerId !== stickId) return; stickId = null; $('stick').classList.remove('on'); setMv(0); }
+  zl.addEventListener('pointerup', stickEnd); zl.addEventListener('pointercancel', stickEnd);
+  setInterval(function () { if (mv) send({ t: 'in', mv: mv }); }, 400); // (혹시 빠진 입력 보충)
+
+  // ---------- 오른쪽: 탭 · 꾹 · 쓸기 ----------
+  var act = null; // { id, x0, y0, t0, charging, used, timer }
+  var CHARGE_MIN = 450, HOLD_MS = 170, SWIPE = 26;
+  function A(a, v) { send({ t: 'act', a: a, v: v }); }
+  function chgShow(on, x, y) { var c = $('chg'); c.classList.toggle('on', on); if (on) { c.style.left = x + 'px'; c.style.top = y + 'px'; } }
+  var chgRaf = 0;
+  function chgLoop() {
+    if (!act || !act.charging) return;
+    var k = Math.min(1, (Date.now() - act.chgAt) / CHARGE_MIN);
+    $('chgArc').setAttribute('stroke-dashoffset', String(377 * (1 - k)));
+    $('chgArc').setAttribute('stroke', k >= 1 ? '#ffd23a' : '#fff');
+    if (k >= 1 && !act.readyBuzz) { act.readyBuzz = true; vibe(15); }
+    chgRaf = requestAnimationFrame(chgLoop);
+  }
+  zr.addEventListener('pointerdown', function (e) {
+    e.preventDefault(); if (act) return;
+    var r = zr.getBoundingClientRect();
+    act = { id: e.pointerId, x0: e.clientX, y0: e.clientY, lx: e.clientX - r.left, ly: e.clientY - r.top, t0: Date.now(), charging: false, used: false };
+    try { zr.setPointerCapture(e.pointerId); } catch (x) { /* 무시 */ }
+    act.timer = setTimeout(function () {
+      if (!act || act.used || act.charging) return;
+      act.charging = true; act.chgAt = Date.now(); A('charge');
+      chgShow(true, act.lx, act.ly); cancelAnimationFrame(chgRaf); chgLoop();
+    }, HOLD_MS);
+  });
+  zr.addEventListener('pointermove', function (e) {
+    if (!act || e.pointerId !== act.id || act.used) return;
+    var dx = e.clientX - act.x0, dy = e.clientY - act.y0;
+    if (Math.abs(dx) > SWIPE && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      act.used = true; clearTimeout(act.timer);
+      if (dx * face < 0) { A('parry'); tick(); toast('막기', '#c9d4ff', 250); }
+      else { if (act.charging) A('release'); else A('lunge'); tick(); }
+      endCharge();
+    } else if (Math.abs(dy) > SWIPE && Math.abs(dy) > Math.abs(dx) * 1.2) {
+      act.used = true; clearTimeout(act.timer);
+      line = Math.max(0, Math.min(2, line + (dy < 0 ? -1 : 1))); A('line', line); paintLines(); vibe(8);
+      if (act.charging) act.used = false; // (모으면서 높이를 바꿔도 모으기는 계속)
+      act.x0 = e.clientX; act.y0 = e.clientY;
+    }
+  });
+  function endCharge() { if (act) act.charging = false; chgShow(false); cancelAnimationFrame(chgRaf); }
+  function actEnd(e) {
+    if (!act || e.pointerId !== act.id) return;
+    clearTimeout(act.timer);
+    if (act.charging) { A('release'); if (Date.now() - act.chgAt >= CHARGE_MIN) tick(); endCharge(); }
+    else if (!act.used && e.type === 'pointerup') { A('lunge'); tick(); }
+    act = null;
+  }
+  zr.addEventListener('pointerup', actEnd); zr.addEventListener('pointercancel', actEnd);
+  document.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  // 아이폰 '틱'은 손가락 이벤트 안에서만 되므로, 위 pointer 핸들러 안에서 tick()을 부름
+})();
+</script>
+</body>
+</html>
