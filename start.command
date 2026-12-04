@@ -1,6 +1,6 @@
 #!/bin/bash
-# 더블클릭하면 허브와 두 게임이 같이 켜져요. (터미널에서: node hub.js)
-# 허브 폴더 옆에 kart-party · Paintball-party 폴더가 있으면 그걸 쓰고(git으로 받은 폴더면 최신으로 맞춤), 없으면 GitHub에서 받아 와요.
+# 더블클릭하면 허브와 게임들이 같이 켜져요. (터미널에서: node hub.js)
+# 허브 폴더 옆에 kart-party · Paintball-party · fence-party 폴더가 있으면 그걸 쓰고(git으로 받은 폴더면 최신으로 맞춤), 없으면 GitHub에서 받아 와요.
 cd "$(dirname "$0")"
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 if ! command -v node >/dev/null 2>&1; then
@@ -32,6 +32,7 @@ prep() { # 폴더 이름 패턴, 새로 받을 때 이름, 저장소 주소
 }
 prep "[Kk]art-party*" kart-party https://github.com/syw963/kart-party.git
 prep "[Pp]aintball-party*" Paintball-party https://github.com/howardpower000-ux/Paintball-party.git
+prep "[Ff]ence-party*" fence-party https://github.com/syw963/fence-party.git
 if [ ! -d node_modules ]; then
   echo "  처음 실행이라 필요한 파일을 설치하는 중이에요..."
   npm install --omit=dev || exit 1

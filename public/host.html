@@ -23,7 +23,7 @@
   .game b { font-size: 2.6vw; font-weight: 900; font-style: italic; }
   .game small { font-size: 1.2vw; color: #9a9fb3; }
   .game .st { font-size: 1.1vw; font-weight: 700; }
-  .game.kart b { color: #ff3d8b; } .game.paint b { color: #3fd8ff; }
+  .game.kart b { color: #ff3d8b; } .game.paint b { color: #3fd8ff; } .game.fence b { color: #ffd23a; }
   .card { background: #1b1d27; border: 0.2vw solid #262938; border-radius: 1.4vw; padding: 2vh 1.6vw; }
   #people { display: flex; flex-wrap: wrap; gap: .8vw; margin-top: 1.2vh; }
   .chip { background: #262938; border-radius: 999px; padding: .6vh 1vw; font-size: 1.2vw; }
@@ -69,7 +69,7 @@
     var ppl = st.people || [], pb = $('people'); pb.textContent = '';
     $('pcount').textContent = '접속한 사람 ' + ppl.length + '명';
     if (!ppl.length) { var e = document.createElement('span'); e.className = 'empty'; e.textContent = '아직 아무도 없어요'; pb.appendChild(e); }
-    var where = { hub: '대기', kart: '카트', paint: '페인트볼' };
+    var where = { hub: '대기', kart: '카트', paint: '페인트볼', fence: '펜싱' };
     ppl.forEach(function (p) {
       var c = document.createElement('span'); c.className = 'chip'; c.textContent = p.name || '(닉네임 없음)';
       var i = document.createElement('i'); i.textContent = p.id ? p.id : '손님'; c.appendChild(i);

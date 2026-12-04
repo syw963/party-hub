@@ -1,4 +1,4 @@
-// PARTY HUB: 카트 파티 · 페인트볼 파티를 한 번에 켜고, 메인 화면에서 게임을 고르면 폰이 다 같이 넘어가게 하는 런처.
+// PARTY HUB: 카트 파티 · 페인트볼 파티 · 펜싱 파티를 한 번에 켜고, 메인 화면에서 게임을 고르면 폰이 다 같이 넘어가게 하는 런처.
 // 계정(아이디 · 비밀번호)도 여기 하나로 관리해요. 두 게임은 폰이 가져온 '표(token)'를 이 허브에 물어보고 누구인지 알아요.
 //  - 처음 켤 때 카트 파티의 계정(아이디 · 비밀번호)을 그대로 가져와요. 카트의 점수 · 코스 기록은 카트 폴더에 그대로 남아 이어져요.
 //  - 페인트볼 기록(개인 코드)은 계정으로 처음 들어갈 때 연결돼요 (자세한 건 README).
@@ -29,6 +29,7 @@ function findDir(envName, re) {
 const GAMES = [
   { id: 'kart', name: '카트 파티', desc: '드리프트 레이싱', dir: findDir('KART_DIR', /^kart-party/i) },
   { id: 'paint', name: '페인트볼 파티', desc: '1인칭 페인트볼', dir: findDir('PAINT_DIR', /^paintball-party/i) },
+  { id: 'fence', name: '펜싱 파티', desc: '1대1 찌르기 대결 (시제품)', dir: findDir('FENCE_DIR', /^fence-party/i) },
 ];
 
 // ---------- 네트워크 주소 ----------
@@ -118,7 +119,7 @@ function startGame(g) {
 }
 
 // ---------- 상태 ----------
-let current = null; // 메인 화면에서 고른 게임 ('kart' | 'paint' | null)
+let current = null; // 메인 화면에서 고른 게임 ('kart' | 'paint' | 'fence' | null)
 const clients = new Set();
 function people() {
   const out = [];
@@ -259,7 +260,7 @@ process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown);
     if (!lanAddresses().length) console.log('  ! 와이파이 주소를 찾지 못했어요. 와이파이에 연결돼 있는지 확인해 주세요.');
     for (const g of GAMES) console.log(`  ${g.name.padEnd(8)}: ${g.dir ? g.dir + ' (포트 ' + g.port + ')' : '폴더를 못 찾았어요 — 허브 폴더 옆에 두세요'}`);
     console.log(`  계정 ${Object.keys(accounts).length}개${imported ? ` (카트 파티에서 ${imported}개 가져옴)` : ''} · ${ACC_FILE}`);
-    console.log('  끄려면 Ctrl + C (두 게임도 같이 꺼져요)');
+    console.log('  끄려면 Ctrl + C (게임들도 같이 꺼져요)');
     console.log('');
     for (const g of GAMES) startGame(g);
     if (process.platform === 'darwin' && !process.env.NO_OPEN) exec(`open "${hostUrl}"`);
