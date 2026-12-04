@@ -19,9 +19,8 @@ const ACC_FILE = path.join(DATA_DIR, 'accounts.json');
 let port = Number(process.env.PORT) || 3000;
 
 // ---------- 게임 폴더 찾기 (허브 폴더 옆) ----------
-function findDir(envName, re, inside) {
+function findDir(envName, re) {
   if (process.env[envName]) return path.resolve(process.env[envName]);
-  if (inside && fs.existsSync(path.join(__dirname, inside, 'server.js'))) return path.join(__dirname, inside); // (허브 저장소 안에 들어 있는 게임)
   let names = [];
   try { names = fs.readdirSync(ROOT); } catch { /* 없음 */ }
   const hit = names.filter((n) => re.test(n) && fs.existsSync(path.join(ROOT, n, 'server.js'))).sort((a, b) => a.length - b.length)[0];
@@ -30,7 +29,7 @@ function findDir(envName, re, inside) {
 const GAMES = [
   { id: 'kart', name: '카트 파티', desc: '드리프트 레이싱', dir: findDir('KART_DIR', /^kart-party/i) },
   { id: 'paint', name: '페인트볼 파티', desc: '1인칭 페인트볼', dir: findDir('PAINT_DIR', /^paintball-party/i) },
-  { id: 'fence', name: '펜싱 파티', desc: '1대1 찌르기 대결 (시제품)', dir: findDir('FENCE_DIR', /^fence-party/i, 'fence-party') },
+  { id: 'fence', name: '펜싱 파티', desc: '1대1 찌르기 대결 (시제품)', dir: findDir('FENCE_DIR', /^fence-party/i) },
 ];
 
 // ---------- 네트워크 주소 ----------
