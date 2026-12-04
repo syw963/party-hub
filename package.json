@@ -1,0 +1,14 @@
+{
+  "name": "party-hub",
+  "version": "1.0.0",
+  "description": "카트 파티 · 페인트볼 파티를 한 번에 켜고 같이 쓰는 계정으로 게임을 고르는 런처",
+  "main": "hub.js",
+  "scripts": {
+    "start": "node hub.js"
+  },
+  "license": "ISC",
+  "dependencies": {
+    "qrcode-generator": "^2.0.4",
+    "ws": "^8.23.0"
+  }
+}

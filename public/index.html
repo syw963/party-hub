@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PARTY HUB</title>
+<link rel="icon" href="data:,">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: system-ui, -apple-system, 'Apple SD Gothic Neo', sans-serif; background: #12131a; color: #f2f3f7; min-height: 100vh; display: flex; justify-content: center; padding: 28px 18px calc(28px + env(safe-area-inset-bottom)); }
+  main { width: 100%; max-width: 420px; display: flex; flex-direction: column; gap: 14px; }
+  h1 { font-size: 34px; font-weight: 900; font-style: italic; letter-spacing: .02em; text-align: center; }
+  h1 span { color: #ff3d8b; }
+  .sub { text-align: center; color: #9a9fb3; font-size: 15px; }
+  .card { background: #1b1d27; border: 2px solid #262938; border-radius: 18px; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+  .card h3 { font-size: 15px; color: #c9cde0; }
+  input { width: 100%; font-size: 17px; padding: 13px 14px; border-radius: 12px; border: 2px solid #2c2f3c; background: #12131a; color: #fff; outline: none; }
+  input:focus { border-color: #ff3d8b; }
+  button { font: inherit; font-weight: 800; border: 0; border-radius: 14px; padding: 14px; font-size: 17px; cursor: pointer; color: #fff; background: #ff3d8b; }
+  button.ghost { background: #2b2e3b; font-size: 15px; padding: 11px; }
+  .row { display: flex; gap: 8px; } .row > * { flex: 1; }
+  .msg { color: #ff8fb0; font-size: 14px; min-height: 18px; text-align: center; }
+  .who { font-size: 17px; } .who b { color: #ffd23a; }
+  .small { font-size: 13px; color: #8b90a3; line-height: 1.5; }
+  .wait { text-align: center; font-size: 18px; font-weight: 800; padding: 18px 0; }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #3ddc5b; margin-right: 6px; animation: b 1.2s infinite; }
+  @keyframes b { 50% { opacity: .3; } }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>PARTY <span>HUB</span></h1>
+  <p class="sub">한 번 로그인하면 두 게임에서 같이 써요</p>
+
+  <div class="card" id="loginbox">
+    <h3>로그인</h3>
+    <input id="aid" maxlength="16" placeholder="아이디 (2~16자)" autocomplete="username" autocapitalize="off" spellcheck="false">
+    <input id="apw" type="password" maxlength="64" placeholder="비밀번호" autocomplete="current-password">
+    <div class="row"><button class="ghost" id="login">로그인</button><button class="ghost" id="signup">회원가입</button></div>
+    <p class="small">카트 파티에서 쓰던 아이디 · 비밀번호 그대로 들어오면 돼요. 로그인 안 해도 게임은 할 수 있지만, 점수와 기록은 안 남아요.</p>
+  </div>
+  <div class="card" id="mebox" hidden>
+    <p class="who">계정 <b id="me"></b></p>
+    <button class="ghost" id="logout">로그아웃</button>
+  </div>
+
+  <div class="card">
+    <h3>닉네임 (게임 안에서 보이는 이름)</h3>
+    <input id="name" maxlength="10" placeholder="닉네임 (최대 10자)" autocomplete="off" autocapitalize="off" spellcheck="false">
+  </div>
+  <p class="msg" id="msg"></p>
+  <div class="card" id="waitbox">
+    <p class="wait"><span class="dot"></span><span id="waittext">메인 화면에서 게임을 고르면 바로 넘어가요</span></p>
+    <button id="enter" hidden></button>
+  </div>
+</main>
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var ls = { get: function (k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }, set: function (k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
+  var token = ls.get('hub_token'), acct = null, ws = null, retry = 0, st = null;
+  $('name').value = ls.get('hub_name');
+  var ERR = { bad_id: '아이디는 2~16자 (한글 · 영문 · 숫자 · _)', bad_pw: '비밀번호를 입력해 주세요', taken: '이미 있는 아이디예요', wrong: '아이디나 비밀번호가 틀렸어요', full: '계정이 너무 많아요', expired: '다시 로그인해 주세요' };
+  function send(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
+  function name() { return $('name').value.trim(); }
+  function curGame() { return st && st.game ? st.games.filter(function (x) { return x.id === st.game && x.port; })[0] || null : null; }
+  function render() {
+    $('loginbox').hidden = !!acct; $('mebox').hidden = !acct; $('me').textContent = acct || '';
+    var g = curGame();
+    $('waittext').textContent = !name() ? '닉네임을 정해 주세요' : g ? '지금 ' + g.name + ' 중이에요' : '메인 화면에서 게임을 고르면 바로 넘어가요';
+    $('enter').hidden = !g; if (g) $('enter').textContent = g.name + '로 들어가기';
+  }
+  function go(port) { // 고른 게임으로 넘어감: 로그인 표와 닉네임을 주소 뒤에 실어서
+    if (!name()) { $('msg').textContent = '닉네임을 정하면 바로 넘어가요'; $('name').focus(); return; }
+    location.href = location.protocol + '//' + location.hostname + ':' + port + '/#hub=' + encodeURIComponent(acct ? token : '') + '&name=' + encodeURIComponent(name());
+  }
+  function connect() {
+    ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+    ws.onopen = function () { retry = 0; send({ t: 'hi', role: 'p', token: token, name: name() }); };
+    ws.onmessage = function (ev) {
+      var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+      if (m.t === 'acct') {
+        if (m.ok && !m.out) { acct = m.id; if (m.token) { token = m.token; ls.set('hub_token', token); } $('msg').textContent = ''; $('apw').value = ''; }
+        else if (m.ok) { acct = null; token = ''; ls.set('hub_token', ''); }
+        else { if (m.code === 'expired') { token = ''; ls.set('hub_token', ''); } if (!m.quiet) $('msg').textContent = ERR[m.code] || '다시 시도해 주세요'; }
+        render();
+      } else if (m.t === 'state') {
+        var first = !st; st = m; render();
+        if (first && acct && name() && curGame()) go(curGame().port); // 로그인해 둔 폰은, 이미 고른 게임이 있으면 바로 넘어감
+      } else if (m.t === 'go') {
+        go(m.port);
+      }
+    };
+    ws.onclose = function () { retry = Math.min(retry + 1, 6); setTimeout(connect, 500 * retry); };
+  }
+  function account(kind) { $('msg').textContent = ''; send({ t: kind, id: $('aid').value.trim(), pw: $('apw').value }); }
+  $('login').addEventListener('click', function () { account('login'); });
+  $('signup').addEventListener('click', function () { account('signup'); });
+  $('apw').addEventListener('keydown', function (e) { if (e.key === 'Enter') account('login'); });
+  $('logout').addEventListener('click', function () { send({ t: 'logout' }); });
+  $('enter').addEventListener('click', function () { var g = curGame(); if (g) go(g.port); });
+  $('name').addEventListener('input', function () { ls.set('hub_name', name()); send({ t: 'name', name: name() }); $('msg').textContent = ''; render(); });
+  render(); connect();
+})();
+</script>
+</body>
+</html>

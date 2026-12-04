@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PARTY HUB · 메인 화면</title>
+<link rel="icon" href="data:,">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: system-ui, -apple-system, 'Apple SD Gothic Neo', sans-serif; background: #12131a; color: #f2f3f7; min-height: 100vh; padding: 4vh 4vw; display: flex; gap: 4vw; }
+  .left { flex: 0 0 30vw; display: flex; flex-direction: column; align-items: center; gap: 2vh; }
+  .right { flex: 1; display: flex; flex-direction: column; gap: 2.4vh; min-width: 0; }
+  h1 { font-size: 4vw; font-weight: 900; font-style: italic; } h1 span { color: #ff3d8b; }
+  #qr { width: 24vw; height: 24vw; background: #fff; border-radius: 1.4vw; padding: 1.4vw; }
+  #qr svg { width: 100%; height: 100%; display: block; }
+  #url { font-size: 1.6vw; font-weight: 800; color: #ffd23a; word-break: break-all; text-align: center; }
+  .hint { font-size: 1.1vw; color: #9a9fb3; text-align: center; line-height: 1.5; }
+  h2 { font-size: 1.6vw; color: #c9cde0; }
+  .games { display: flex; gap: 2vw; }
+  .game { flex: 1; border: 0.25vw solid #2c2f3c; border-radius: 1.6vw; padding: 3vh 2vw; background: #1b1d27; color: #fff; font: inherit; text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 1vh; }
+  .game:hover:not(:disabled) { border-color: #ff3d8b; }
+  .game:disabled { opacity: .45; cursor: default; }
+  .game b { font-size: 2.6vw; font-weight: 900; font-style: italic; }
+  .game small { font-size: 1.2vw; color: #9a9fb3; }
+  .game .st { font-size: 1.1vw; font-weight: 700; }
+  .game.kart b { color: #ff3d8b; } .game.paint b { color: #3fd8ff; }
+  .card { background: #1b1d27; border: 0.2vw solid #262938; border-radius: 1.4vw; padding: 2vh 1.6vw; }
+  #people { display: flex; flex-wrap: wrap; gap: .8vw; margin-top: 1.2vh; }
+  .chip { background: #262938; border-radius: 999px; padding: .6vh 1vw; font-size: 1.2vw; }
+  .chip i { font-style: normal; color: #ffd23a; margin-left: .4vw; font-size: 1vw; }
+  .chip em { font-style: normal; color: #8b90a3; margin-left: .4vw; font-size: 1vw; }
+  .empty { color: #6d7286; font-size: 1.2vw; }
+</style>
+</head>
+<body>
+<div class="left">
+  <h1>PARTY <span>HUB</span></h1>
+  <div id="qr"></div>
+  <div id="url"></div>
+  <p class="hint">폰 카메라로 QR을 찍고, 로그인(안 해도 돼요)과 닉네임을 정하면<br>여기서 고른 게임으로 다 같이 넘어가요</p>
+</div>
+<div class="right">
+  <h2>게임 고르기</h2>
+  <div class="games" id="games"></div>
+  <div class="card"><h2 id="pcount">접속한 사람</h2><div id="people"></div></div>
+  <p class="hint" style="text-align:left">게임 화면 왼쪽 아래 <b>← 게임 고르기</b>를 누르면 여기로 돌아와요. 폰은 다음 게임을 고를 때까지 지금 게임에 있어요.</p>
+</div>
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var ws = null, retry = 0, st = null;
+  fetch('/qr.svg').then(function (r) { return r.text(); }).then(function (t) { $('qr').innerHTML = t; }).catch(function () {});
+  fetch('/api/info').then(function (r) { return r.json(); }).then(function (j) { $('url').textContent = j.url; }).catch(function () {});
+  function send(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
+  function render() {
+    if (!st) return;
+    var box = $('games'); box.textContent = '';
+    st.games.forEach(function (g) {
+      var b = document.createElement('button'); b.className = 'game ' + g.id; b.disabled = !g.up;
+      var t = document.createElement('b'); t.textContent = g.name; b.appendChild(t);
+      var d = document.createElement('small'); d.textContent = g.desc; b.appendChild(d);
+      var s = document.createElement('span'); s.className = 'st';
+      s.textContent = g.missing ? '폴더를 못 찾았어요 (허브 폴더 옆에 두세요)' : g.up ? (st.game === g.id ? '● 지금 하는 중 — 누르면 다시 들어가요' : '● 준비됨') : (g.err || '켜는 중…');
+      s.style.color = g.up ? '#3ddc5b' : '#ffc21a'; b.appendChild(s);
+      b.addEventListener('click', function () { send({ t: 'pick', game: g.id }); });
+      box.appendChild(b);
+    });
+    var ppl = st.people || [], pb = $('people'); pb.textContent = '';
+    $('pcount').textContent = '접속한 사람 ' + ppl.length + '명';
+    if (!ppl.length) { var e = document.createElement('span'); e.className = 'empty'; e.textContent = '아직 아무도 없어요'; pb.appendChild(e); }
+    var where = { hub: '대기', kart: '카트', paint: '페인트볼' };
+    ppl.forEach(function (p) {
+      var c = document.createElement('span'); c.className = 'chip'; c.textContent = p.name || '(닉네임 없음)';
+      var i = document.createElement('i'); i.textContent = p.id ? p.id : '손님'; c.appendChild(i);
+      var w = document.createElement('em'); w.textContent = where[p.where] || ''; c.appendChild(w);
+      pb.appendChild(c);
+    });
+  }
+  function connect() {
+    ws = new WebSocket('ws://' + location.host + '/ws');
+    ws.onopen = function () { retry = 0; send({ t: 'hi', role: 'h' }); };
+    ws.onmessage = function (ev) {
+      var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+      if (m.t === 'state') { st = m; render(); }
+      else if (m.t === 'go') location.href = location.protocol + '//' + location.hostname + ':' + m.port + '/host';
+    };
+    ws.onclose = function () { retry = Math.min(retry + 1, 6); setTimeout(connect, 500 * retry); };
+  }
+  connect();
+})();
+</script>
+</body>
+</html>

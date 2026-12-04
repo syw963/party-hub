@@ -1,0 +1,267 @@
+// PARTY HUB: 카트 파티 · 페인트볼 파티를 한 번에 켜고, 메인 화면에서 게임을 고르면 폰이 다 같이 넘어가게 하는 런처.
+// 계정(아이디 · 비밀번호)도 여기 하나로 관리해요. 두 게임은 폰이 가져온 '표(token)'를 이 허브에 물어보고 누구인지 알아요.
+//  - 처음 켤 때 카트 파티의 계정(아이디 · 비밀번호)을 그대로 가져와요. 카트의 점수 · 코스 기록은 카트 폴더에 그대로 남아 이어져요.
+//  - 페인트볼 기록(개인 코드)은 계정으로 처음 들어갈 때 연결돼요 (자세한 건 README).
+const http = require('http');
+const net = require('net');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const { spawn, exec } = require('child_process');
+const { WebSocketServer } = require('ws');
+const qrcode = require('qrcode-generator');
+
+const ROOT = path.resolve(__dirname, '..');
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
+const ACC_FILE = path.join(DATA_DIR, 'accounts.json');
+let port = Number(process.env.PORT) || 3000;
+
+// ---------- 게임 폴더 찾기 (허브 폴더 옆) ----------
+function findDir(envName, re) {
+  if (process.env[envName]) return path.resolve(process.env[envName]);
+  let names = [];
+  try { names = fs.readdirSync(ROOT); } catch { /* 없음 */ }
+  const hit = names.filter((n) => re.test(n) && fs.existsSync(path.join(ROOT, n, 'server.js'))).sort((a, b) => a.length - b.length)[0];
+  return hit ? path.join(ROOT, hit) : null;
+}
+const GAMES = [
+  { id: 'kart', name: '카트 파티', desc: '드리프트 레이싱', dir: findDir('KART_DIR', /^kart-party/i) },
+  { id: 'paint', name: '페인트볼 파티', desc: '1인칭 페인트볼', dir: findDir('PAINT_DIR', /^paintball-party/i) },
+];
+
+// ---------- 네트워크 주소 ----------
+const isV4 = (a) => a.family === 'IPv4' || a.family === 4;
+function lanAddresses() {
+  const out = [];
+  for (const [name, list] of Object.entries(os.networkInterfaces() || {})) for (const a of list || []) if (isV4(a) && !a.internal && !a.address.startsWith('169.254.')) out.push({ name, address: a.address });
+  const rank = (n) => (n === 'en0' ? 0 : /^en\d+$/.test(n) ? 1 : /^(eth|wl)/.test(n) ? 2 : 3);
+  return out.sort((a, b) => rank(a.name) - rank(b.name));
+}
+function lanHost() { const lan = lanAddresses(); return process.env.HOST_IP || (lan[0] && lan[0].address) || 'localhost'; }
+function joinUrl() { return `http://${lanHost()}:${port}/`; }
+function isLocal(sock) {
+  const a = (sock.remoteAddress || '').replace(/^::ffff:/, '');
+  if (!a) return false;
+  if (a === '127.0.0.1' || a === '::1') return true;
+  for (const list of Object.values(os.networkInterfaces() || {})) for (const i of list || []) if (i.address === a) return true;
+  return false;
+}
+
+// ---------- 계정 ----------
+// 카트 파티와 같은 방식: 비밀번호는 소금을 쳐서 해시로 저장 (와이파이로는 그대로 오가요 — 집에서 하는 게임이라 간단하게)
+let accounts = {};
+try { const v = JSON.parse(fs.readFileSync(ACC_FILE, 'utf8')); if (v && typeof v === 'object') accounts = v; } catch { /* 처음 실행 */ }
+let saveTimer = null;
+function saveAccounts(now) {
+  clearTimeout(saveTimer);
+  const go = () => {
+    try { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(ACC_FILE + '.tmp', JSON.stringify(accounts, null, 1)); fs.renameSync(ACC_FILE + '.tmp', ACC_FILE); }
+    catch (e) { console.log('  계정 저장 실패: ' + e.message); }
+  };
+  if (now) go(); else saveTimer = setTimeout(go, 200);
+}
+const hashPw = (pw, salt) => crypto.scryptSync(pw, salt, 24).toString('hex');
+const has = (id) => typeof id === 'string' && Object.prototype.hasOwnProperty.call(accounts, id);
+const validId = (id) => /^[A-Za-z0-9_가-힣]{2,16}$/.test(id) && id !== '__proto__' && id !== 'constructor';
+const byToken = (t) => (typeof t === 'string' && t.length > 10 ? Object.keys(accounts).find((k) => accounts[k].token === t) || null : null);
+
+// 카트 파티의 계정을 가져옴: 허브에 없는 아이디만 (아이디 · 비밀번호 · 표). 카트 파일은 건드리지 않음.
+// 허브를 쓰기 전에 카트에서 따로 가입한 계정도, 허브를 다시 켤 때마다 들어와요.
+function importKart() {
+  const g = GAMES[0]; if (!g.dir) return 0;
+  let src = null;
+  try { src = JSON.parse(fs.readFileSync(path.join(g.dir, 'data', 'accounts.json'), 'utf8')); } catch { return 0; }
+  if (!src || typeof src !== 'object') return 0;
+  let n = 0;
+  for (const [id, a] of Object.entries(src)) {
+    if (!validId(id) || has(id) || !a || typeof a.salt !== 'string' || typeof a.pw !== 'string') continue;
+    accounts[id] = { salt: a.salt, pw: a.pw, token: typeof a.token === 'string' && a.token.length > 10 ? a.token : crypto.randomBytes(16).toString('hex'), made: a.made || Date.now(), from: 'kart' };
+    n++;
+  }
+  if (n) saveAccounts(true);
+  return n;
+}
+
+// ---------- 게임 서버 켜기 ----------
+function portFree(p) {
+  return new Promise((resolve) => {
+    const s = net.createServer(); s.unref();
+    s.once('error', () => resolve(false));
+    s.listen(p, '0.0.0.0', () => s.close(() => resolve(true)));
+  });
+}
+async function pickPort(from, taken) { for (let p = from; p < from + 40; p++) if (!taken.includes(p) && (await portFree(p))) return p; return 0; }
+
+function startGame(g) {
+  if (!g.dir || !g.port) return;
+  if (!fs.existsSync(path.join(g.dir, 'node_modules'))) { g.up = false; g.err = '설치가 안 돼 있어요 (npm install)'; return; }
+  const env = Object.assign({}, process.env, {
+    PORT: String(g.port), NO_OPEN: '1', HUB_URL: `http://127.0.0.1:${port}`, HUB_PORT: String(port), HUB_GAME: g.id, HUB_DIR: __dirname,
+  });
+  delete env.DATA_DIR; delete env.RECORDS_FILE; // (허브용 설정이 게임으로 새지 않게)
+  const child = spawn(process.execPath, ['server.js'], { cwd: g.dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  g.child = child; g.up = false; g.err = '';
+  const tag = `  [${g.name}] `;
+  const relay = (buf) => { for (const line of String(buf).split('\n')) if (line.trim()) console.log(tag + line.trim()); };
+  child.stdout.on('data', (b) => { relay(b); if (!g.up && /켜졌어요/.test(String(b))) { g.up = true; pushState(); } });
+  child.stderr.on('data', relay);
+  child.on('exit', (code) => {
+    g.up = false; g.child = null; pushState();
+    if (shuttingDown) return;
+    g.crashes = (g.crashes || 0) + 1;
+    g.err = '꺼졌어요 (코드 ' + code + ')';
+    if (g.crashes <= 5) { console.log(tag + '꺼져서 다시 켜요…'); setTimeout(() => startGame(g), 1500); }
+  });
+  setTimeout(() => { if (g.child === child && !g.up) { g.up = true; pushState(); } }, 4000); // ('켜졌어요'를 못 봐도 몇 초 뒤엔 켜진 걸로)
+}
+
+// ---------- 상태 ----------
+let current = null; // 메인 화면에서 고른 게임 ('kart' | 'paint' | null)
+const clients = new Set();
+function people() {
+  const out = [];
+  for (const ws of clients) if (ws.role === 'p' || ws.role === 'g') out.push({ name: ws.name || '', id: ws.acct || null, where: ws.role === 'g' ? ws.game : 'hub' });
+  return out;
+}
+function state() {
+  return { t: 'state', game: current, games: GAMES.map((g) => ({ id: g.id, name: g.name, desc: g.desc, port: g.port || 0, up: !!g.up, missing: !g.dir, err: g.err || '' })), people: people(), accounts: Object.keys(accounts).length };
+}
+function send(ws, m) { if (ws.readyState === 1) ws.send(JSON.stringify(m)); }
+let pushTimer = null;
+function pushState() {
+  if (pushTimer) return;
+  pushTimer = setTimeout(() => { pushTimer = null; const s = state(); for (const ws of clients) if (ws.role === 'h' || ws.role === 'p') send(ws, s); }, 50);
+}
+
+// ---------- HTTP ----------
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png' };
+function sendFile(res, file) {
+  fs.readFile(file, (err, buf) => {
+    if (err) { res.writeHead(404); return res.end(); }
+    res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+    res.end(buf);
+  });
+}
+const server = http.createServer((req, res) => {
+  let u;
+  try { u = new URL(req.url, 'http://x'); } catch { res.writeHead(400); return res.end(); }
+  const p = decodeURIComponent(u.pathname);
+  if (p.includes('\0')) { res.writeHead(400); return res.end(); }
+  if (p === '/') return sendFile(res, path.join(PUBLIC_DIR, 'index.html'));
+  if (p === '/host') {
+    if (!isLocal(req.socket)) { res.writeHead(302, { Location: '/' }); return res.end(); }
+    return sendFile(res, path.join(PUBLIC_DIR, 'host.html'));
+  }
+  if (p === '/favicon.ico') { res.writeHead(204); return res.end(); }
+  if (p === '/api/who') { // 게임 서버가 묻는 곳: 이 표(token)는 누구 거예요? (이 컴퓨터에서 온 질문만 받음)
+    if (!isLocal(req.socket)) { res.writeHead(403); return res.end(); }
+    const id = byToken(u.searchParams.get('t'));
+    res.writeHead(id ? 200 : 404, { 'Content-Type': TYPES['.json'], 'Cache-Control': 'no-store' });
+    return res.end(JSON.stringify(id ? { id } : { id: null }));
+  }
+  if (p === '/qr.svg') {
+    const qr = qrcode(0, 'M'); qr.addData(joinUrl()); qr.make();
+    res.writeHead(200, { 'Content-Type': TYPES['.svg'], 'Cache-Control': 'no-store' });
+    return res.end(qr.createSvgTag({ cellSize: 8, margin: 0, scalable: true }));
+  }
+  if (p === '/api/info') { res.writeHead(200, { 'Content-Type': TYPES['.json'], 'Cache-Control': 'no-store' }); return res.end(JSON.stringify({ url: joinUrl() })); }
+  const file = path.normalize(path.join(PUBLIC_DIR, p));
+  if (!file.startsWith(PUBLIC_DIR + path.sep)) { res.writeHead(403); return res.end(); }
+  sendFile(res, file);
+});
+
+// ---------- WebSocket ----------
+// role: 'p' 허브 화면의 폰 · 'h' 허브 메인 화면 · 'g' 게임 화면의 폰 · 'gh' 게임 메인 화면 (게임 화면 쪽은 hubboot.js가 붙음)
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 8 * 1024 });
+wss.on('error', () => {});
+wss.on('connection', (ws, req) => {
+  ws.local = isLocal(req.socket); ws.role = null; ws.acct = null; ws.name = ''; ws.isAlive = true;
+  clients.add(ws);
+  ws.on('pong', () => { ws.isAlive = true; });
+  ws.on('message', (data) => { let m; try { m = JSON.parse(String(data)); } catch { return; } if (m && typeof m === 'object') onMessage(ws, m); });
+  ws.on('close', () => { clients.delete(ws); pushState(); });
+});
+const cleanName = (s) => String(s == null ? '' : s).replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 12);
+function reply(ws, o) { send(ws, Object.assign({ t: 'acct' }, o)); }
+function onMessage(ws, m) {
+  if (m.t === 'hi') {
+    const role = ['p', 'h', 'g', 'gh'].includes(m.role) ? m.role : 'p';
+    if ((role === 'h' || role === 'gh') && !ws.local) return send(ws, { t: 'error', code: 'host_local_only' });
+    ws.role = role; ws.game = typeof m.game === 'string' ? m.game : null; ws.name = cleanName(m.name);
+    ws.acct = byToken(m.token);
+    if (role === 'p') reply(ws, ws.acct ? { ok: true, id: ws.acct } : { ok: false, quiet: true, code: m.token ? 'expired' : 'none' });
+    send(ws, state());
+    // 게임 화면에 있는데 메인 화면이 다른 게임을 골라 둔 상태면 바로 그쪽으로 보냄
+    if ((role === 'g' || role === 'gh') && current && current !== ws.game) sendGo(ws);
+    return pushState();
+  }
+  if (m.t === 'name') { ws.name = cleanName(m.name); return pushState(); }
+  if (m.t === 'signup' || m.t === 'login') {
+    if (ws.role !== 'p') return;
+    const id = typeof m.id === 'string' ? m.id.trim() : '', pw = typeof m.pw === 'string' ? m.pw : '';
+    if (!validId(id)) return reply(ws, { ok: false, code: 'bad_id' });
+    if (pw.length < 1 || pw.length > 64) return reply(ws, { ok: false, code: 'bad_pw' });
+    if (m.t === 'signup') {
+      if (has(id)) return reply(ws, { ok: false, code: 'taken' });
+      if (Object.keys(accounts).length >= 500) return reply(ws, { ok: false, code: 'full' });
+      const salt = crypto.randomBytes(8).toString('hex');
+      accounts[id] = { salt, pw: hashPw(pw, salt), token: crypto.randomBytes(16).toString('hex'), made: Date.now() };
+      saveAccounts();
+      console.log(`  + 새 계정: ${id}`);
+    } else if (!has(id) || accounts[id].pw !== hashPw(pw, accounts[id].salt)) return reply(ws, { ok: false, code: 'wrong' });
+    ws.acct = id;
+    reply(ws, { ok: true, id, token: accounts[id].token });
+    return pushState();
+  }
+  if (m.t === 'logout') { ws.acct = null; reply(ws, { ok: true, out: true }); return pushState(); }
+  if (m.t === 'pick') { // 메인 화면에서 게임 고르기
+    if (!ws.local || (ws.role !== 'h' && ws.role !== 'gh')) return;
+    const g = GAMES.find((x) => x.id === m.game);
+    if (!g || !g.port) return;
+    current = g.id;
+    console.log(`  > 게임: ${g.name}`);
+    for (const c of clients) if (c.role && c.role !== 'h' && !(c.role !== 'p' && c.game === g.id)) sendGo(c);
+    for (const c of clients) if (c.role === 'h') sendGo(c);
+    return pushState();
+  }
+  if (m.t === 'home') { // 메인 화면이 허브로 돌아옴: 고른 게임을 비움 (폰은 지금 게임에 그대로 있다가, 다음 게임을 고르면 넘어감)
+    if (!ws.local) return;
+    current = null; return pushState();
+  }
+}
+function sendGo(ws) { const g = GAMES.find((x) => x.id === current); if (g && g.port) send(ws, { t: 'go', game: g.id, port: g.port }); }
+setInterval(() => { for (const ws of wss.clients) { if (!ws.isAlive) { ws.terminate(); continue; } ws.isAlive = false; try { ws.ping(); } catch { /* 무시 */ } } }, 5000).unref();
+
+// ---------- 시작 ----------
+let shuttingDown = false;
+function shutdown() {
+  if (shuttingDown) return; shuttingDown = true;
+  for (const g of GAMES) if (g.child) try { g.child.kill(); } catch { /* 무시 */ }
+  saveAccounts(true);
+  setTimeout(() => process.exit(0), 300);
+}
+process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown);
+
+(async () => {
+  if (!(await portFree(port))) { const p2 = await pickPort(port + 1, []); if (!p2) { console.error('  쓸 수 있는 포트가 없어요'); process.exit(1); } port = p2; }
+  const taken = [port];
+  for (const g of GAMES) { if (!g.dir) continue; g.port = await pickPort(port + 1, taken); taken.push(g.port); }
+  const imported = importKart();
+  server.listen(port, '0.0.0.0', () => {
+    const hostUrl = `http://localhost:${port}/host`;
+    console.log('');
+    console.log('  PARTY HUB가 켜졌어요');
+    console.log('');
+    console.log(`  메인 화면 (이 컴퓨터) : ${hostUrl}`);
+    console.log(`  폰 접속 주소          : ${joinUrl()}`);
+    if (!lanAddresses().length) console.log('  ! 와이파이 주소를 찾지 못했어요. 와이파이에 연결돼 있는지 확인해 주세요.');
+    for (const g of GAMES) console.log(`  ${g.name.padEnd(8)}: ${g.dir ? g.dir + ' (포트 ' + g.port + ')' : '폴더를 못 찾았어요 — 허브 폴더 옆에 두세요'}`);
+    console.log(`  계정 ${Object.keys(accounts).length}개${imported ? ` (카트 파티에서 ${imported}개 가져옴)` : ''} · ${ACC_FILE}`);
+    console.log('  끄려면 Ctrl + C (두 게임도 같이 꺼져요)');
+    console.log('');
+    for (const g of GAMES) startGame(g);
+    if (process.platform === 'darwin' && !process.env.NO_OPEN) exec(`open "${hostUrl}"`);
+  });
+})();
