@@ -25,7 +25,8 @@ prep() { # 폴더 이름 패턴, 새로 받을 때 이름, 저장소 주소
   elif [ -d "$dir/.git" ] && command -v git >/dev/null 2>&1; then
     (cd "$dir" && git pull --ff-only -q 2>/dev/null) || echo "  ($(basename "$dir")을 최신으로 맞추지 못했어요 — 있는 그대로 켜요)"
   fi
-  if [ -n "$dir" ] && [ ! -d "$dir/node_modules" ]; then
+  # (처음이거나, 게임이 새 부품을 쓰게 바뀌었으면 설치)
+  if [ -n "$dir" ] && { [ ! -d "$dir/node_modules" ] || [ "$dir/package-lock.json" -nt "$dir/node_modules/.package-lock.json" ]; }; then
     echo "  $(basename "$dir")에 필요한 파일을 설치하는 중이에요..."
     (cd "$dir" && npm install --omit=dev) || echo "  ! $(basename "$dir") 설치 실패"
   fi
