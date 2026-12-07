@@ -16,14 +16,14 @@
   #url { font-size: 1.6vw; font-weight: 800; color: #ffd23a; word-break: break-all; text-align: center; }
   .hint { font-size: 1.1vw; color: #9a9fb3; text-align: center; line-height: 1.5; }
   h2 { font-size: 1.6vw; color: #c9cde0; }
-  .games { display: flex; gap: 2vw; }
-  .game { flex: 1; border: 0.25vw solid #2c2f3c; border-radius: 1.6vw; padding: 3vh 2vw; background: #1b1d27; color: #fff; font: inherit; text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 1vh; }
+  .games { display: flex; gap: 1.4vw; }
+  .game { flex: 1; border: 0.25vw solid #2c2f3c; border-radius: 1.6vw; padding: 3vh 1.4vw; background: #1b1d27; color: #fff; font: inherit; text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 1vh; }
   .game:hover:not(:disabled) { border-color: #ff3d8b; }
   .game:disabled { opacity: .45; cursor: default; }
-  .game b { font-size: 2.6vw; font-weight: 900; font-style: italic; }
-  .game small { font-size: 1.2vw; color: #9a9fb3; }
+  .game b { font-size: 2.1vw; font-weight: 900; font-style: italic; word-break: keep-all; } /* (게임이 다섯이라 조금 작게, 낱말 가운데서 안 끊기게) */
+  .game small { font-size: 1.1vw; color: #9a9fb3; word-break: keep-all; }
   .game .st { font-size: 1.1vw; font-weight: 700; }
-  .game.kart b { color: #ff3d8b; } .game.paint b { color: #3fd8ff; } .game.fence b { color: #ffd23a; } .game.bump b { color: #3ddc5b; }
+  .game.kart b { color: #ff3d8b; } .game.paint b { color: #3fd8ff; } .game.fence b { color: #ffd23a; } .game.bump b { color: #3ddc5b; } .game.cave b { color: #a98bff; }
   .card { background: #1b1d27; border: 0.2vw solid #262938; border-radius: 1.4vw; padding: 2vh 1.6vw; }
   #people { display: flex; flex-wrap: wrap; gap: .8vw; margin-top: 1.2vh; }
   .chip { background: #262938; border-radius: 999px; padding: .6vh 1vw; font-size: 1.2vw; }
@@ -69,7 +69,7 @@
     var ppl = st.people || [], pb = $('people'); pb.textContent = '';
     $('pcount').textContent = '접속한 사람 ' + ppl.length + '명';
     if (!ppl.length) { var e = document.createElement('span'); e.className = 'empty'; e.textContent = '아직 아무도 없어요'; pb.appendChild(e); }
-    var where = { hub: '대기', kart: '카트', paint: '페인트볼', fence: '펜싱', bump: '범퍼' };
+    var where = { hub: '대기', kart: '카트', paint: '페인트볼', fence: '펜싱', bump: '범퍼', cave: '동굴' };
     ppl.forEach(function (p) {
       var c = document.createElement('span'); c.className = 'chip'; c.textContent = p.name || '(닉네임 없음)';
       var i = document.createElement('i'); i.textContent = p.id ? p.id : '손님'; c.appendChild(i);
