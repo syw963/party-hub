@@ -7,7 +7,7 @@
 <link rel="icon" href="data:,">
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { font-family: system-ui, -apple-system, 'Apple SD Gothic Neo', sans-serif; background: #12131a; color: #f2f3f7; min-height: 100vh; display: flex; justify-content: center; padding: 28px 18px calc(28px + env(safe-area-inset-bottom)); }
+  body { font-family: system-ui, -apple-system, 'Apple SD Gothic Neo', sans-serif; background: #12131a; color: #f2f3f7; min-height: 100vh; min-height: 100dvh; display: flex; justify-content: center; padding: 28px 18px calc(28px + env(safe-area-inset-bottom)); }
   main { width: 100%; max-width: 420px; display: flex; flex-direction: column; gap: 14px; }
   h1 { font-size: 34px; font-weight: 900; font-style: italic; letter-spacing: .02em; text-align: center; }
   h1 span { color: #ff3d8b; }
@@ -25,6 +25,9 @@
   .wait { text-align: center; font-size: 18px; font-weight: 800; padding: 18px 0; }
   .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #3ddc5b; margin-right: 6px; animation: b 1.2s infinite; }
   @keyframes b { 50% { opacity: .3; } }
+  /* 게임을 골랐는데 아직 안 넘어간 폰: '들어가기' 상자를 화면 아래에 붙여서 작은 폰에서도 바로 보이게 */
+  #waitbox.go { border-color: #ff3d8b; }
+  @media (min-height: 480px) { #waitbox.go { position: sticky; bottom: calc(10px + env(safe-area-inset-bottom)); z-index: 5; box-shadow: 0 -10px 24px rgba(18, 19, 26, .9); } } /* (가로로 든 폰은 화면이 낮아서 붙이면 입력칸을 가림: 그때는 그냥 맨 아래) */
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -71,6 +74,7 @@
     var g = curGame();
     $('waittext').textContent = !name() ? '닉네임을 정해 주세요' : g ? '지금 ' + g.name + ' 중이에요' : '메인 화면에서 게임을 고르면 바로 넘어가요';
     $('enter').hidden = !g; if (g) $('enter').textContent = g.name + '로 들어가기';
+    $('waitbox').classList.toggle('go', !!g);
   }
   function go(port) { // 고른 게임으로 넘어감: 로그인 표와 닉네임을 주소 뒤에 실어서
     if (!name()) { $('msg').textContent = '닉네임을 정하면 바로 넘어가요'; $('name').focus(); return; }
