@@ -31,7 +31,7 @@ const GAMES = [
   { id: 'paint', name: '페인트볼 파티', desc: '1인칭 페인트볼', dir: findDir('PAINT_DIR', /^paintball-party/i) },
   { id: 'fence', name: '펜싱 파티', desc: '1대1 찌르기 대결 (시제품)', dir: findDir('FENCE_DIR', /^fence-party/i) },
   { id: 'bump', name: '범퍼 파티', desc: '원판 밖으로 밀어내기 (시제품)', dir: findDir('BUMP_DIR', /^bump-party/i) },
-  { id: 'cave', name: '동굴 탐험대', desc: '밧줄로 이어진 협력 탐험 (만드는 중)', dir: findDir('CAVE_DIR', /^cave-party/i) },
+  { id: 'cave', name: '동굴 탐험대', desc: '30스테이지를 함께 깨는 협력 탐험', dir: findDir('CAVE_DIR', /^cave-party/i) },
 ];
 
 // ---------- 네트워크 주소 ----------
