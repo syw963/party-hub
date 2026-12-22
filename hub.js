@@ -1,4 +1,4 @@
-// PARTY HUB: 카트 파티 · 페인트볼 파티 · 펜싱 파티 · 범퍼 파티 · 동굴 탐험대를 한 번에 켜고, 메인 화면에서 게임을 고르면 폰이 다 같이 넘어가게 하는 런처.
+// PARTY HUB: 카트 파티 · 페인트볼 파티 · 펜싱 파티 · 범퍼 파티 · 동굴 탐험대 · 꼬리 뺏기를 한 번에 켜고, 메인 화면에서 게임을 고르면 폰이 다 같이 넘어가게 하는 런처.
 // 계정(아이디 · 비밀번호)도 여기 하나로 관리해요. 두 게임은 폰이 가져온 '표(token)'를 이 허브에 물어보고 누구인지 알아요.
 //  - 처음 켤 때 카트 파티의 계정(아이디 · 비밀번호)을 그대로 가져와요. 카트의 점수 · 코스 기록은 카트 폴더에 그대로 남아 이어져요.
 //  - 페인트볼 기록(개인 코드)은 계정으로 처음 들어갈 때 연결돼요 (자세한 건 README).
@@ -32,6 +32,7 @@ const GAMES = [
   { id: 'fence', name: '펜싱 파티', desc: '1대1 찌르기 대결 (시제품)', dir: findDir('FENCE_DIR', /^fence-party/i) },
   { id: 'bump', name: '범퍼 파티', desc: '원판 밖으로 밀어내기 (시제품)', dir: findDir('BUMP_DIR', /^bump-party/i) },
   { id: 'cave', name: '동굴 탐험대', desc: '30스테이지를 함께 깨는 협력 탐험', dir: findDir('CAVE_DIR', /^cave-party/i) },
+  { id: 'tail', name: '꼬리 뺏기', desc: '뒤에서 덮쳐 꼬리 뺏기 (시제품)', dir: findDir('TAIL_DIR', /^tail-party/i) },
 ];
 
 // ---------- 네트워크 주소 ----------
@@ -121,7 +122,7 @@ function startGame(g) {
 }
 
 // ---------- 상태 ----------
-let current = null; // 메인 화면에서 고른 게임 ('kart' | 'paint' | 'fence' | 'bump' | 'cave' | null)
+let current = null; // 메인 화면에서 고른 게임 ('kart' | 'paint' | 'fence' | 'bump' | 'cave' | 'tail' | null)
 const clients = new Set();
 function people() {
   const out = [];
