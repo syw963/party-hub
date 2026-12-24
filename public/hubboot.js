@@ -43,7 +43,7 @@
     NET.gap = NET.n = NET.frames = NET.slow = 0; NET.from = now(); // (last는 그대로: 다음 5초에 걸친 끊김도 재려고)
   }, 5000);
   function openLink(url) {
-    var ws = new WebSocket(url), can = false, seq = 0, got = 0, ack = 0, ackAt = 0, headAt = 0, lastUp = -1e9, slowAt = 0, pc = null, dc = null, open = false, seen = 0, stuck = 0, id = 0, tries = 0, pingAt = 0, pings = 0, askAt = 0, wait = 0, timer = 0, wsAt = 0, deaf = 0;
+    var ws = new WebSocket(url), can = false, seq = 0, got = 0, ack = 0, ackAt = 0, headAt = 0, lastUp = -1e9, slowAt = 0, pc = null, dc = null, open = false, seen = 0, stuck = 0, id = 0, tries = 0, pingAt = 0, pings = 0, askAt = 0, wait = 0, timer = 0, wsAt = 0, wsFrom = 0, deaf = 0;
     var S = {
       onopen: null, onmessage: null, onclose: null, onerror: null, rtt: null,
       send: function (x) { ws.send(x); },
@@ -57,8 +57,8 @@
           // 조용함: 온 것이 1.5초 없거나(mute), 서버의 소식은 오는데 서버가 내 것만 못 받고 있음(deaf, 한 번 그러면 3초 동안)
           var mute = t - seen > DEAD_MS; if (seq - ack > 8 && t - ackAt > 500 && t - headAt < STUCK_MS) deaf = t + 3000; var quiet = mute || t < deaf;
           if (dc && open) { // (조용하면 둘 다로: 먼저 살아난 쪽으로 이어지고, 겹친 것은 서버가 번호를 보고 버림)
-            // (0.6초 넘게 조용하면 0.22초에 하나만: 더 보내면 브라우저 안에서 줄이 막혀, 전파가 돌아와도 0.3초쯤 더 기다리게 됨. 무엇이든 오면 바로 제 속도로)
-            if (t - seen > 600 && t - lastUp < 220) return false;
+            // (0.9초 넘게 조용하면 0.22초에 하나만: 더 보내면 브라우저 안에서 줄이 막혀, 전파가 돌아와도 0.3초쯤 더 기다리게 됨. 무엇이든 오면 바로 제 속도로)
+            if (t - seen > 900 && t - lastUp < 220) return false;
             if (!dc.bufferedAmount) { stuck = 0; try { dc.send(h); lastUp = t; sent = true; if (!quiet) return true; } catch (e) { /* 막 닫힘 → 웹소켓으로 */ } }
             else { if (!stuck) stuck = t; if (!quiet && t - stuck < STUCK_MS) return false; }
           }
@@ -85,7 +85,7 @@
     }
     function stop() { can = false; clearInterval(timer); timer = 0; drop(); }
     function drop() { var p = pc; pc = null; dc = null; open = false; stuck = 0; if (p) try { p.close(); } catch (e) { /* 이미 닫힘 */ } }
-    function fail(my) { if (my !== id || !pc) return; drop(); wait = now() + Math.min(60000, 3000 * Math.pow(2, tries++)); }
+    function fail(my) { if (my !== id || !pc) return; drop(); wait = now() + (tries ? Math.min(60000, 1500 * Math.pow(2, tries)) : 200); tries++; } // (잘 되던 길이면 바로, 자꾸 안 되면 3초 · 6초 · 12초… 쉬었다가)
     function dial() {
       var my = ++id, p; tries = Math.min(tries, 5);
       try { p = pc = new RTCPeerConnection({ iceServers: [] }); } catch (e) { pc = null; wait = 1e15; return; }
@@ -108,14 +108,15 @@
       var t = now();
       if (!pc) { if (rtc && t > wait) dial(); return; }
       if (!open) return;
-      if (t - seen > 6000 && !document.hidden) return fail(id);
+      // 죽은 길이면 새로 이음: 6초 동안 조용하거나, 웹소켓은 1.2초 넘게 잘 오는데 빠른 길만 답이 없음 (전파가 끊긴 것이면 둘 다 조용함)
+      if (!document.hidden && (t - seen > 6000 || (t - seen > 2000 && wsFrom > seen && t - wsFrom > 1200 && t - wsAt < 500))) return fail(id);
       // 조종기 게임은 서버에서 오는 것이 거의 없어서, 조용하면 더 자주 물음 (하나 빠졌다고 죽은 길로 보지 않게. askAt = 답을 못 받은 첫 물음 → 끊긴 시간을 재는 데 씀)
       if (t - pingAt > 1000 || t - seen > 400) { pingAt = t; if (!askAt) askAt = t; try { dc.send('?' + (++pings) + ',' + (S.rtt == null ? '' : S.rtt) + ',' + got); } catch (e) { /* 닫히는 중 */ } }
     }
     var rtc = false;
     ws.onopen = function (ev) { if (S.onopen) S.onopen(ev); };
     ws.onmessage = function (ev) {
-      var x = ev.data; wsAt = now();
+      var x = ev.data; wsAt = now(); if (wsFrom < seen) wsFrom = wsAt; // (wsFrom: 빠른 길이 조용해진 뒤 웹소켓으로 처음 받은 때)
       if (typeof x === 'string') {
         if (x.charAt(0) === MARK) return take(x.slice(1), true);
         if (x.indexOf('{"t":"link"') === 0) {

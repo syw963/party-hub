@@ -40,7 +40,11 @@ function door(ws, L, pc, ready) {
   const out = dgram.createSocket('udp4'), phones = new Map(); let inPort = 0, shut = false; // phones: 폰의 '주소:포트' → 안쪽 소켓
   out.on('error', () => {}); out.on('message', (b, r) => {
     if (!inPort || shut) return; const k = r.address + ':' + r.port; let s = phones.get(k);
-    if (!s) { if (phones.size >= 8) return; s = dgram.createSocket('udp4'); phones.set(k, s); s.on('error', () => {}); s.on('message', (x) => { if (!shut) out.send(x, r.port, r.address, () => {}); }); s.bind(0, '127.0.0.1'); }
+    if (!s) { if (phones.size >= 8) return; s = dgram.createSocket('udp4'); phones.set(k, s); s.on('error', () => {}); s.on('message', (x) => {
+      const go = () => { if (!shut) out.send(x, r.port, r.address, () => {}); }; go();
+      // 부품은 5초마다 딱 한 번 '아직 있니?'(STUN 물음)를 보내고 30초 동안 답이 없으면 길을 닫음. 자주 끊기는 곳에서는 그 한 번이 번번이 사라질 수 있어서 세 번 더 보내 줌
+      if (x.length > 20 && x[0] === 0 && x[1] === 1) for (const ms of [800, 1700, 2600]) setTimeout(go, ms).unref();
+    }); s.bind(0, '127.0.0.1'); }
     s.send(b, inPort, '127.0.0.1', () => {});
   });
   out.bind(0, L.host, () => { if (!shut) ready(out.address().port); });
@@ -49,9 +53,9 @@ function door(ws, L, pc, ready) {
 
 function attach(ws, req) {
   if (ws.link) return ws.link;
-  const L = ws.link = { on: false, rtc: false, seq: 0, ack: 0, ackAt: 0, headAt: 0, got: 0, pc: null, dc: null, seen: 0, stuck: 0, deaf: 0, slowAt: 0, tryAt: 0, rest: 0, door: null, host: myIp(req), sentAt: new Float64Array(64), n: { fast: 0, slow: 0, skip: 0, late: 0 }, rtt: null };
+  const L = ws.link = { on: false, rtc: false, seq: 0, ack: 0, ackAt: 0, headAt: 0, got: 0, pc: null, dc: null, seen: 0, stuck: 0, deaf: 0, slowAt: 0, tryAt: 0, rest: 0, door: null, pongAt: now(), host: myIp(req), sentAt: new Float64Array(64), n: { fast: 0, slow: 0, skip: 0, late: 0 }, rtt: null };
   ws.on('message', (raw, bin) => { if (!bin) onText(ws, L, raw); });
-  ws.on('close', () => drop(L));
+  ws.on('pong', () => { L.pongAt = now(); }); ws.on('close', () => drop(L));
   raw(ws, JSON.stringify({ t: 'link', v: 1, rtc: !!(rtc && L.host) }));
   return L;
 }
@@ -88,8 +92,8 @@ function signal(ws, L, m) {
   pc.onLocalCandidate((c) => { const p = / UDP \d+ 127\.0\.0\.1 (\d+) /i.exec(c); if (p && !inside) { D.to(Number(p[1])); inside = true; answer(); } });
   pc.onDataChannel((dc) => {
     if (L.pc !== pc) return; L.seen = now();
-    dc.onMessage((x) => { // (isAlive: 게임들이 5초마다 보는 '살아 있음'. 웹소켓만 막혀 있는 폰을 내보내지 않게)
-      if (L.dc !== dc) return; L.seen = now(); ws.isAlive = true; if (typeof x !== 'string' || x.length > MAX_IN) return;
+    dc.onMessage((x) => { // (isAlive: 게임들이 5초마다 보는 '살아 있음'. 웹소켓만 잠깐 막힌 폰을 내보내지 않게. 12초 넘게 막혀 있으면 끊고 새로 잇는 편이 빠름)
+      if (L.dc !== dc) return; L.seen = now(); if (L.seen - L.pongAt < 12000) ws.isAlive = true; if (typeof x !== 'string' || x.length > MAX_IN) return;
       if (x[0] === '?') { try { dc.sendMessage('!' + x.slice(1) + ',' + L.got); } catch { /* 닫히는 중 */ } const a = x.split(','), r = parseInt(a[1], 10), k = parseInt(a[2], 10); if (r >= 0) L.rtt = r; L.headAt = L.seen; if (k > L.ack && k <= L.seq) { L.ack = k; L.ackAt = L.seen; } return; } // 폰이 1초마다: 살아 있는지 · 왕복 시간
       take(ws, L, x);
     });
