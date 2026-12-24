@@ -178,13 +178,16 @@
       b.style.cssText = 'position:fixed;left:12px;top:12px;z-index:99999;padding:8px 14px;border-radius:999px;border:2px solid rgba(255,255,255,.25);background:rgba(20,21,28,.82);color:#fff;font:700 14px/1 system-ui,sans-serif;cursor:pointer';
       b.onclick = H.home;
       document.body.appendChild(b);
-      var n = b.cloneNode(true); n.textContent = '연결 상태'; n.style.top = '54px'; n.style.padding = '6px 12px'; n.style.fontSize = '12px'; n.style.opacity = '.75';
+      var n = b.cloneNode(true); n.textContent = '연결 상태'; n.style.left = (12 + b.offsetWidth + 8) + 'px'; n.style.transition = 'opacity .3s'; // (아래에 두면 범퍼 · 동굴 제목을 가림)
       n.onclick = function () {
         if (box) { box.remove(); box = null; return sendHub({ t: 'netview', on: false }); }
-        box = el('div', 'position:fixed;left:12px;top:92px;z-index:99999;width:min(420px,calc(100vw - 24px));padding:12px 14px;border-radius:14px;background:rgba(20,21,28,.94);color:#fff;font:14px/1.4 system-ui,sans-serif');
+        box = el('div', 'position:fixed;left:12px;top:56px;z-index:99999;width:min(420px,calc(100vw - 24px));padding:12px 14px;border-radius:14px;background:rgba(20,21,28,.94);color:#fff;font:14px/1.4 system-ui,sans-serif');
         document.body.appendChild(box); showNet([]); sendHub({ t: 'netview', on: true });
       };
       document.body.appendChild(n);
+      // 마우스를 움직일 때만 보임 (경기 중에 큰 화면의 점수 · 산소를 가리지 않게)
+      var hide = 0, show = function () { n.style.opacity = '.8'; n.style.pointerEvents = 'auto'; clearTimeout(hide); hide = setTimeout(function () { if (!box) { n.style.opacity = '0'; n.style.pointerEvents = 'none'; } }, 5000); };
+      document.addEventListener('mousemove', show); n.addEventListener('click', show); show();
     };
     if (document.body) add(); else document.addEventListener('DOMContentLoaded', add);
   }
