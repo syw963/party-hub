@@ -11,9 +11,24 @@
   .left { flex: 0 0 30vw; display: flex; flex-direction: column; align-items: center; gap: 2vh; }
   .right { flex: 1; display: flex; flex-direction: column; gap: 2.4vh; min-width: 0; }
   h1 { font-size: 4vw; font-weight: 900; font-style: italic; } h1 span { color: #ff3d8b; }
-  #qr { width: 24vw; height: 24vw; background: #fff; border-radius: 1.4vw; padding: 1.4vw; }
+  #qr { width: min(24vw, 41vh); height: min(24vw, 41vh); background: #fff; border-radius: 1.4vw; padding: 1.4vw; }
   #qr svg { width: 100%; height: 100%; display: block; }
   #url { font-size: 1.6vw; font-weight: 800; color: #ffd23a; word-break: break-all; text-align: center; }
+  /* 밖에서 들어오기: 켜면 QR이 둘이 되니 조금씩 작게 */
+  #lan { display: flex; flex-direction: column; align-items: center; gap: 2vh; }
+  .tag { display: none; font-size: 1.3vw; font-weight: 800; color: #c9cde0; }
+  .two .tag { display: block; } .two .left { gap: 1.4vh; justify-content: space-between; } .two #lan { gap: .8vh; } .two h1 { font-size: 3vw; }
+  .two #qr, #outqr { width: min(16vw, 27vh); height: min(16vw, 27vh); border-radius: 1vw; padding: .9vw; background: #fff; }
+  .two #url { font-size: 1.3vw; } .two #lan .hint { display: none; }
+  #outqr svg { width: 100%; height: 100%; display: block; }
+  #out { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 1vh; padding: 1.6vh 1.2vw; }
+  #out p { font-size: 1.1vw; line-height: 1.5; color: #9a9fb3; text-align: center; word-break: keep-all; } #out p b { color: #f2f3f7; }
+  #out p.bad { color: #ff8fb0; } #out p.new { color: #ffc21a; }
+  #out .row { display: flex; gap: .6vw; }
+  .btn { font: inherit; font-size: 1.15vw; font-weight: 800; color: #fff; background: #2b2e3b; border: 0.15vw solid #3a3e4e; border-radius: 999px; padding: .9vh 1.3vw; cursor: pointer; }
+  .btn:hover { border-color: #ff3d8b; }
+  .dot { display: inline-block; width: .7vw; height: .7vw; border-radius: 50%; background: #ffc21a; margin-right: .5vw; animation: b 1.2s infinite; } @keyframes b { 50% { opacity: .25; } }
+  [hidden] { display: none !important; }
   .hint { font-size: 1.1vw; color: #9a9fb3; text-align: center; line-height: 1.5; }
   h2 { font-size: 1.6vw; color: #c9cde0; }
   .games { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.4vw; } /* (게임이 여섯이라 세 개씩 두 줄) */
@@ -35,9 +50,18 @@
 <body>
 <div class="left">
   <h1>PARTY <span>HUB</span></h1>
+  <div id="lan">
+  <div class="tag">같은 와이파이</div>
   <div id="qr"></div>
   <div id="url"></div>
   <p class="hint">폰 카메라로 QR을 찍고, 로그인(안 해도 돼요)과 닉네임을 정하면<br>여기서 고른 게임으로 다 같이 넘어가요</p>
+  </div>
+  <div class="card" id="out">
+    <div class="tag">LTE · 다른 와이파이</div>
+    <div id="outqr" hidden></div>
+    <p id="outmsg"></p>
+    <div class="row"><button class="btn" id="outcopy" type="button" hidden>링크 복사</button><button class="btn" id="outbtn" type="button">켜기</button></div>
+  </div>
 </div>
 <div class="right">
   <h2>게임 고르기</h2>
@@ -77,12 +101,37 @@
       pb.appendChild(c);
     });
   }
+  // 밖에서 들어오기 (LTE · 다른 와이파이): 허브가 { st: off · starting · on · error, msg, link, n }을 보내 줌
+  var out = { st: 'off' }, drawn = '';
+  function renderOut() {
+    var on = out.st === 'on', p = $('outmsg'), line = function (cls, bold, text) { p.className = cls; p.textContent = ''; if (cls === 'wait') { var d = document.createElement('i'); d.className = 'dot'; p.appendChild(d); } if (bold) { var b = document.createElement('b'); b.textContent = bold; p.appendChild(b); if (text) p.appendChild(document.createElement('br')); } p.appendChild(document.createTextNode(text || '')); };
+    document.body.classList.toggle('two', on); $('outqr').hidden = $('outcopy').hidden = !on;
+    if (on && drawn !== out.link) { drawn = out.link; $('outqr').textContent = ''; fetch('/out-qr.svg?' + Date.now()).then(function (r) { return r.ok ? r.text() : ''; }).then(function (t) { if (drawn === out.link) $('outqr').innerHTML = t; }).catch(function () { drawn = ''; }); }
+    if (!on) drawn = '';
+    if (on) { if (out.msg) line('new', '', out.msg); else line('', '', out.n ? '지금 밖에서 ' + out.n + '명이 들어와 있어요' : '멀리 있는 친구에게는 링크를 보내 주세요'); }
+    else if (out.st === 'starting') line('wait', out.msg || '켜는 중이에요', '');
+    else if (out.st === 'error') line('bad', '', out.msg);
+    else line('', '다른 네트워크에서도 들어오기', 'LTE나 다른 와이파이를 쓰는 폰도 들어올 수 있어요');
+    $('outbtn').textContent = on ? '끄기' : out.st === 'starting' ? '그만두기' : out.st === 'error' ? '다시 켜기' : '켜기';
+  }
+  $('outbtn').addEventListener('click', function () {
+    var on = out.st === 'off' || out.st === 'error';
+    if (out.st === 'on' && out.n && !confirm('밖에서 들어온 ' + out.n + '명의 연결이 끊겨요. 끌까요?')) return;
+    send({ t: 'out', on: on });
+  });
+  $('outcopy').addEventListener('click', function () {
+    var b = this, done = function (ok) { b.textContent = ok ? '복사했어요' : '복사가 안 돼요'; setTimeout(function () { b.textContent = '링크 복사'; }, 1800); };
+    var old = function () { var t = document.createElement('textarea'), ok = false; t.value = out.link; t.style.cssText = 'position:fixed;opacity:0'; document.body.appendChild(t); t.select(); try { ok = document.execCommand('copy'); } catch (e) { /* 막아 둔 브라우저 */ } t.remove(); done(ok); };
+    if (navigator.clipboard) navigator.clipboard.writeText(out.link).then(function () { done(true); }, old); else old();
+  });
+  renderOut();
   function connect() {
     ws = new WebSocket('ws://' + location.host + '/ws');
     ws.onopen = function () { retry = 0; send({ t: 'hi', role: 'h' }); };
     ws.onmessage = function (ev) {
       var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
       if (m.t === 'state') { st = m; render(); }
+      else if (m.t === 'out') { out = m; renderOut(); }
       else if (m.t === 'go') location.href = location.protocol + '//' + location.hostname + ':' + m.port + '/host';
     };
     ws.onclose = function () { retry = Math.min(retry + 1, 6); setTimeout(connect, 500 * retry); };
