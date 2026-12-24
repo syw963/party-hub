@@ -11,6 +11,11 @@ if ! command -v node >/dev/null 2>&1; then
   read -n 1 -s -r -p "  아무 키나 누르면 닫혀요"
   exit 1
 fi
+# 허브도 켤 때마다 최신으로 맞춤 (이 파일도 바뀌었을 수 있으니, 받은 뒤 새것으로 다시 시작)
+if [ -z "$HUB_PULLED" ] && [ -d .git ] && command -v git >/dev/null 2>&1; then
+  git pull --ff-only -q 2>/dev/null || echo "  (허브를 최신으로 맞추지 못했어요 — 있는 그대로 켜요)"
+  export HUB_PULLED=1; exec bash "./$(basename "$0")"
+fi
 ROOT="$(cd .. && pwd)"
 prep() { # 폴더 이름 패턴, 새로 받을 때 이름, 저장소 주소
   local dir
@@ -37,8 +42,8 @@ prep "[Ff]ence-party*" fence-party https://github.com/syw963/fence-party.git
 prep "[Bb]ump-party*" bump-party https://github.com/syw963/bump-party.git
 prep "[Cc]ave-party*" cave-party https://github.com/syw963/cave-party.git
 prep "[Tt]ail-party*" tail-party https://github.com/syw963/tail-party.git
-if [ ! -d node_modules ]; then
-  echo "  처음 실행이라 필요한 파일을 설치하는 중이에요..."
-  npm install --omit=dev || exit 1
+if [ ! -d node_modules ] || [ package-lock.json -nt node_modules/.package-lock.json ]; then
+  echo "  허브에 필요한 파일을 설치하는 중이에요..."
+  npm install --omit=dev || [ -d node_modules/ws ] || exit 1
 fi
 node hub.js

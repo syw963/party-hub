@@ -153,7 +153,7 @@ function sendFile(res, file) {
 const server = http.createServer((req, res) => {
   let u;
   try { u = new URL(req.url, 'http://x'); } catch { res.writeHead(400); return res.end(); }
-  const p = decodeURIComponent(u.pathname);
+  let p; try { p = decodeURIComponent(u.pathname); } catch { res.writeHead(400); return res.end(); }
   if (p.includes('\0')) { res.writeHead(400); return res.end(); }
   if (p === '/') return sendFile(res, path.join(PUBLIC_DIR, 'index.html'));
   if (p === '/host') {
@@ -184,7 +184,7 @@ const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 8 * 1024 });
 wss.on('error', () => {});
 wss.on('connection', (ws, req) => {
   ws.local = isLocal(req.socket); ws.role = null; ws.acct = null; ws.name = ''; ws.isAlive = true;
-  clients.add(ws);
+  clients.add(ws); ws.on('error', () => {}); // (이상한 소식을 보낸 폰 하나 때문에 허브가 꺼지지 않게)
   ws.on('pong', () => { ws.isAlive = true; });
   ws.on('message', (data) => { let m; try { m = JSON.parse(String(data)); } catch { return; } if (m && typeof m === 'object') onMessage(ws, m); });
   ws.on('close', () => { clients.delete(ws); pushState(); });
@@ -203,6 +203,8 @@ function onMessage(ws, m) {
     if ((role === 'g' || role === 'gh') && current && current !== ws.game) sendGo(ws);
     return pushState();
   }
+  if (m.t === 'net') return onNet(ws, m);
+  if (m.t === 'netview') { ws.netview = !!m.on && ws.local; return pushNet(); }
   if (m.t === 'name') { ws.name = cleanName(m.name); return pushState(); }
   if (m.t === 'signup' || m.t === 'login') {
     if (ws.role !== 'p') return;
@@ -240,6 +242,50 @@ function onMessage(ws, m) {
 function sendGo(ws) { const g = GAMES.find((x) => x.id === current); if (g && g.port) send(ws, { t: 'go', game: g.id, port: g.port }); }
 setInterval(() => { for (const ws of wss.clients) { if (!ws.isAlive) { ws.terminate(); continue; } ws.isAlive = false; try { ws.ping(); } catch { /* 무시 */ } } }, 5000).unref();
 
+// ---------- 폰별 연결 상태 ----------
+// 게임 화면의 폰이 5초마다 보내 줌(hubboot.js): 어느 길로 이어졌는지 · 왕복 시간 · 그동안 가장 길게 끊긴 시간 · 화면 초당 장수.
+// 큰 화면의 '연결 상태'에 보여 주고, data/net/날짜.log에 적어 둠 (누가 언제 왜 끊겼는지 나중에 보려고. 2주 지난 것은 지움)
+const NET_DIR = path.join(DATA_DIR, 'net'), num = (v, max) => (Number.isFinite(v) ? Math.min(max, Math.max(0, Math.round(v))) : null);
+let netLog = null, netDay = '';
+function onNet(ws, m) {
+  if (ws.role !== 'g' || Date.now() - (ws.netAt || 0) < 2000) return;
+  const now = Date.now(), r = { at: now, p: ['fast', 'ws', 'old'].includes(m.p) ? m.p : '?', r: num(m.r, 9999), g: num(m.g, 60000), n: num(m.n, 999), f: num(m.f, 999), s: num(m.s, 60000) };
+  ws.netAt = now; ws.net = (ws.net || []).filter((x) => now - x.at < 60000); ws.net.push(r);
+  const d = new Date(now), day = [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((v) => String(v).padStart(2, '0')).join('-');
+  try {
+    if (day !== netDay) {
+      fs.mkdirSync(NET_DIR, { recursive: true }); if (netLog) netLog.end(); netDay = day;
+      for (const f of fs.readdirSync(NET_DIR)) if (/^\d{4}-\d\d-\d\d\.log$/.test(f) && now - Date.parse(f.slice(0, 10)) > 14 * 864e5) fs.unlinkSync(path.join(NET_DIR, f));
+      netLog = fs.createWriteStream(path.join(NET_DIR, day + '.log'), { flags: 'a' }); netLog.on('error', () => { netLog = null; });
+    }
+    if (netLog) netLog.write([d.toTimeString().slice(0, 8), ws.game || '-', (ws.name || '-').replace(/\s/g, '_'), 'path=' + r.p, 'rtt=' + r.r, 'gap=' + r.g, 'cuts=' + r.n, 'fps=' + r.f, 'slow=' + r.s].join(' ') + '\n');
+  } catch { netLog = null; }
+}
+// 최근 1분을 한 줄로. why: 'good' 좋음 · 'slow' 폰이 느림(화면이 그만큼 멈춰 있었음) · 'cut' 신호가 끊김
+function netRow(ws) {
+  const L = (ws.net || []).filter((x) => Date.now() - x.at < 60000); if (!L.length) return null;
+  const max = (k) => Math.max(...L.map((x) => x[k] || 0)), last = L[L.length - 1], worst = L.reduce((a, b) => ((b.g || 0) > (a.g || 0) ? b : a));
+  const gap = max('g'), fps = Math.round(L.reduce((a, x) => a + (x.f || 0), 0) / L.length);
+  return { name: ws.name || '(닉네임 없음)', path: last.p, rtt: last.r, gap, cuts: L.reduce((a, x) => a + (x.n || 0), 0), fps, slow: max('s'), why: gap >= 200 ? ((worst.s || 0) > gap * 0.7 ? 'slow' : 'cut') : fps && fps < 25 ? 'slow' : 'good' };
+}
+function pushNet() {
+  const to = [...clients].filter((c) => c.netview && c.readyState === 1); if (!to.length) return;
+  const m = { t: 'net', list: [...clients].filter((c) => c.role === 'g').map(netRow).filter(Boolean) }; for (const c of to) send(c, m);
+}
+setInterval(pushNet, 2000).unref();
+
+// ---------- 빠른 길 부품 ----------
+// 게임들이 쓰는 link/server.js의 부품(node-datachannel). 허브만 새로 받고 설치를 안 했으면 여기서 설치 (인터넷이 없거나 안 되면 웹소켓으로 그대로 함)
+function ensureLink() {
+  const have = () => { try { require('node-datachannel'); return true; } catch { return false; } }; // (이름만 있고 맥용 알맹이를 못 받은 때도 있어서 정말로 불러 봄)
+  if (have() || process.env.LINK_RTC === '0') return Promise.resolve();
+  console.log('  끊김을 줄이는 부품을 한 번만 설치해요 (몇 초)...');
+  return new Promise((resolve) => {
+    const npm = spawn(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['install', '--omit=dev', '--no-audit', '--no-fund', '--fetch-retries=1', '--fetch-retry-mintimeout=1000', '--fetch-timeout=15000'], { cwd: __dirname, stdio: 'ignore', shell: process.platform === 'win32' });
+    npm.on('error', resolve); npm.on('exit', resolve); setTimeout(resolve, 12000); // (느린 인터넷이면 기다리지 않고 켬. 설치는 뒤에서 마저 하고 다음에 켤 때부터 씀. 도중에 끄면 부품 폴더가 깨질 수 있어 안 끔)
+  }).then(() => { if (!have()) console.log('  ! 아직 설치하지 못했어요. 게임은 그대로 되고, 끊김 줄이기만 빠져요. (인터넷에 연결한 뒤 다시 켜 보세요)'); });
+}
+
 // ---------- 시작 ----------
 let shuttingDown = false;
 function shutdown() {
@@ -255,6 +301,7 @@ process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown);
   const taken = [port];
   for (const g of GAMES) { if (!g.dir) continue; g.port = await pickPort(port + 1, taken); taken.push(g.port); }
   const imported = importKart();
+  await ensureLink();
   server.listen(port, '0.0.0.0', () => {
     const hostUrl = `http://localhost:${port}/host`;
     console.log('');
@@ -265,6 +312,7 @@ process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown);
     if (!lanAddresses().length) console.log('  ! 와이파이 주소를 찾지 못했어요. 와이파이에 연결돼 있는지 확인해 주세요.');
     for (const g of GAMES) console.log(`  ${g.name.padEnd(8)}: ${g.dir ? g.dir + ' (포트 ' + g.port + ')' : '폴더를 못 찾았어요 — 허브 폴더 옆에 두세요'}`);
     console.log(`  계정 ${Object.keys(accounts).length}개${imported ? ` (카트 파티에서 ${imported}개 가져옴)` : ''} · ${ACC_FILE}`);
+    const link = require('./link/server.js'); console.log('  끊김 줄이기           : ' + (link.ok ? '켜짐' : '꺼짐 (' + link.why + ')'));
     console.log('  끄려면 Ctrl + C (게임들도 같이 꺼져요)');
     console.log('');
     for (const g of GAMES) startGame(g);
