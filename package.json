@@ -10,5 +10,8 @@
   "dependencies": {
     "qrcode-generator": "^2.0.4",
     "ws": "^8.23.0"
+  },
+  "optionalDependencies": {
+    "node-datachannel": "^0.33.7"
   }
 }
