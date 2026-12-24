@@ -33,6 +33,7 @@ const GAMES = [
   { id: 'bump', name: '범퍼 파티', desc: '원판 밖으로 밀어내기 (시제품)', dir: findDir('BUMP_DIR', /^bump-party/i) },
   { id: 'cave', name: '동굴 탐험대', desc: '30스테이지를 함께 깨는 협력 탐험', dir: findDir('CAVE_DIR', /^cave-party/i) },
   { id: 'tail', name: '꼬리 뺏기', desc: '뒤에서 덮쳐 꼬리 뺏기 (시제품)', dir: findDir('TAIL_DIR', /^tail-party/i) },
+  { id: 'hide', name: '민사고 숨바꼭질', desc: '캠퍼스에 숨고 물건으로 변신 (시제품)', dir: findDir('HIDE_DIR', /^hide-party/i) },
 ];
 
 // ---------- 네트워크 주소 ----------
@@ -125,7 +126,7 @@ function startGame(g) {
 }
 
 // ---------- 상태 ----------
-let current = null; // 메인 화면에서 고른 게임 ('kart' | 'paint' | 'fence' | 'bump' | 'cave' | 'tail' | null)
+let current = null; // 메인 화면에서 고른 게임 ('kart' | 'paint' | 'fence' | 'bump' | 'cave' | 'tail' | 'hide' | null)
 const clients = new Set();
 function people() {
   const out = [];
