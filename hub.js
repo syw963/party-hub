@@ -153,7 +153,7 @@ function sendFile(res, file) {
 const server = http.createServer((req, res) => {
   let u;
   try { u = new URL(req.url, 'http://x'); } catch { res.writeHead(400); return res.end(); }
-  const p = decodeURIComponent(u.pathname);
+  let p; try { p = decodeURIComponent(u.pathname); } catch { res.writeHead(400); return res.end(); }
   if (p.includes('\0')) { res.writeHead(400); return res.end(); }
   if (p === '/') return sendFile(res, path.join(PUBLIC_DIR, 'index.html'));
   if (p === '/host') {
@@ -184,7 +184,7 @@ const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 8 * 1024 });
 wss.on('error', () => {});
 wss.on('connection', (ws, req) => {
   ws.local = isLocal(req.socket); ws.role = null; ws.acct = null; ws.name = ''; ws.isAlive = true;
-  clients.add(ws);
+  clients.add(ws); ws.on('error', () => {}); // (이상한 소식을 보낸 폰 하나 때문에 허브가 꺼지지 않게)
   ws.on('pong', () => { ws.isAlive = true; });
   ws.on('message', (data) => { let m; try { m = JSON.parse(String(data)); } catch { return; } if (m && typeof m === 'object') onMessage(ws, m); });
   ws.on('close', () => { clients.delete(ws); pushState(); });
@@ -277,14 +277,13 @@ setInterval(pushNet, 2000).unref();
 // ---------- 빠른 길 부품 ----------
 // 게임들이 쓰는 link/server.js의 부품(node-datachannel). 허브만 새로 받고 설치를 안 했으면 여기서 설치 (인터넷이 없거나 안 되면 웹소켓으로 그대로 함)
 function ensureLink() {
-  const have = () => { try { require.resolve('node-datachannel'); return true; } catch { return false; } };
+  const have = () => { try { require('node-datachannel'); return true; } catch { return false; } }; // (이름만 있고 맥용 알맹이를 못 받은 때도 있어서 정말로 불러 봄)
   if (have() || process.env.LINK_RTC === '0') return Promise.resolve();
   console.log('  끊김을 줄이는 부품을 한 번만 설치해요 (몇 초)...');
   return new Promise((resolve) => {
-    const npm = spawn(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['install', '--omit=dev', '--no-audit', '--no-fund', '--fetch-retries=0', '--fetch-timeout=15000'], { cwd: __dirname, stdio: 'ignore', shell: process.platform === 'win32' });
-    const t = setTimeout(() => npm.kill(), 40000), end = () => { clearTimeout(t); resolve(); };
-    npm.on('error', end); npm.on('exit', end);
-  }).then(() => { if (!have()) console.log('  ! 설치하지 못했어요. 게임은 그대로 되고, 끊김 줄이기만 빠져요. (인터넷에 연결한 뒤 다시 켜 보세요)'); });
+    const npm = spawn(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['install', '--omit=dev', '--no-audit', '--no-fund', '--fetch-retries=1', '--fetch-retry-mintimeout=1000', '--fetch-timeout=15000'], { cwd: __dirname, stdio: 'ignore', shell: process.platform === 'win32' });
+    npm.on('error', resolve); npm.on('exit', resolve); setTimeout(resolve, 12000); // (느린 인터넷이면 기다리지 않고 켬. 설치는 뒤에서 마저 하고 다음에 켤 때부터 씀. 도중에 끄면 부품 폴더가 깨질 수 있어 안 끔)
+  }).then(() => { if (!have()) console.log('  ! 아직 설치하지 못했어요. 게임은 그대로 되고, 끊김 줄이기만 빠져요. (인터넷에 연결한 뒤 다시 켜 보세요)'); });
 }
 
 // ---------- 시작 ----------

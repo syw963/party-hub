@@ -31,34 +31,38 @@
   var DEAD_MS = 1500, STUCK_MS = 300, ACK_MS = 90, MARK = '\u0002';
   var now = function () { return performance.now(); };
   // 연결 상태 재기: 5초마다 허브로 보내면 큰 화면의 '연결 상태'에 보이고 허브 폴더 data/에 적힘 (누가 끊겼는지, 전파 때문인지 폰이 느린 건지 나중에 보려고)
-  var NET = { link: null, gap: 0, n: 0, last: 0, step: 0, frames: 0, slow: 0, prev: 0, from: 0 };
+  var NET = { link: null, gap: 0, n: 0, last: 0, step: 0, frames: 0, slow: 0, prev: 0, from: 0, cut: 0 };
   function netFrame(t) { if (NET.prev && t - NET.prev > NET.slow) NET.slow = t - NET.prev; NET.prev = t; NET.frames++; if (NET.link) requestAnimationFrame(netFrame); }
-  function netStart(S) { var had = !!NET.link; NET.link = S; netZero(); if (!had) { NET.prev = 0; requestAnimationFrame(netFrame); } }
+  function netStart(S) { var had = !!NET.link, was = NET.last; NET.link = S; netZero(); if (had && was && !document.hidden) netLate(now() - was); if (!had) { NET.prev = 0; requestAnimationFrame(netFrame); } }
   function netZero() { NET.gap = NET.n = NET.last = NET.step = NET.frames = NET.slow = 0; NET.from = now(); }
-  function netLate(g) { if (g > NET.gap) NET.gap = g; if (g > 150) NET.n++; } // 와야 할 때보다 이만큼 늦음
-  document.addEventListener('visibilitychange', function () { netZero(); NET.prev = 0; }); // (화면을 껐다 켠 동안은 끊긴 걸로 안 침)
+  function netLate(g) { var t = now(); if (g > NET.gap) NET.gap = g; if (g > 150) { if (t - NET.cut > 400) NET.n++; NET.cut = t; } } // 와야 할 때보다 이만큼 늦음 (한 번 끊긴 것을 두 번 세지 않게)
+  document.addEventListener('visibilitychange', function () { netZero(); NET.prev = 0; if (NET.link) NET.link.woke(); }); // (화면을 껐다 켠 동안은 끊긴 걸로 안 침)
   setInterval(function () {
     var L = NET.link, sec = (now() - NET.from) / 1000; if (!L || L.readyState !== 1 || document.hidden || sec < 1) return;
     sendHub({ t: 'net', p: L.path, r: L.rtt, g: Math.round(NET.gap), n: NET.n, f: Math.round(NET.frames / sec), s: Math.round(NET.slow) });
     NET.gap = NET.n = NET.frames = NET.slow = 0; NET.from = now(); // (last는 그대로: 다음 5초에 걸친 끊김도 재려고)
   }, 5000);
   function openLink(url) {
-    var ws = new WebSocket(url), can = false, seq = 0, got = 0, ack = 0, ackAt = 0, headAt = 0, lastUp = -1e9, slowAt = 0, pc = null, dc = null, open = false, seen = 0, stuck = 0, id = 0, tries = 0, pingAt = 0, pings = 0, sentPing = 0, wait = 0, timer = 0;
+    var ws = new WebSocket(url), can = false, seq = 0, got = 0, ack = 0, ackAt = 0, headAt = 0, lastUp = -1e9, slowAt = 0, pc = null, dc = null, open = false, seen = 0, stuck = 0, id = 0, tries = 0, pingAt = 0, pings = 0, askAt = 0, wait = 0, timer = 0, wsAt = 0, deaf = 0;
     var S = {
       onopen: null, onmessage: null, onclose: null, onerror: null, rtt: null,
       send: function (x) { ws.send(x); },
       close: function (a, b) { stop(); ws.close(a, b); },
+      woke: function () { askAt = 0; },
       fast: function (x) {
         if (ws.readyState !== 1) return false;
         var t = now();
         if (can) {
           var h = (++seq) + ',' + got + '|' + x, sent = false;
-          var quiet = t - seen > DEAD_MS || (seq - ack > 8 && t - ackAt > 500 && t - headAt < STUCK_MS); // 조용함: 온 것이 없거나, 서버가 내 것만 못 받고 있음
+          // 조용함: 온 것이 1.5초 없거나(mute), 서버의 소식은 오는데 서버가 내 것만 못 받고 있음(deaf, 한 번 그러면 3초 동안)
+          var mute = t - seen > DEAD_MS; if (seq - ack > 8 && t - ackAt > 500 && t - headAt < STUCK_MS) deaf = t + 3000; var quiet = mute || t < deaf;
           if (dc && open) { // (조용하면 둘 다로: 먼저 살아난 쪽으로 이어지고, 겹친 것은 서버가 번호를 보고 버림)
+            // (0.6초 넘게 조용하면 0.22초에 하나만: 더 보내면 브라우저 안에서 줄이 막혀, 전파가 돌아와도 0.3초쯤 더 기다리게 됨. 무엇이든 오면 바로 제 속도로)
+            if (t - seen > 600 && t - lastUp < 220) return false;
             if (!dc.bufferedAmount) { stuck = 0; try { dc.send(h); lastUp = t; sent = true; if (!quiet) return true; } catch (e) { /* 막 닫힘 → 웹소켓으로 */ } }
             else { if (!stuck) stuck = t; if (!quiet && t - stuck < STUCK_MS) return false; }
           }
-          if (ws.bufferedAmount > 1024 || (quiet && dc && t - slowAt < STUCK_MS)) return sent;
+          if (ws.bufferedAmount > 1024 || (mute && dc && t - wsAt > STUCK_MS && t - slowAt < STUCK_MS)) return sent; // (웹소켓도 조용하면 0.3초에 하나만)
           slowAt = t; ws.send(MARK + h); lastUp = t; return true;
         }
         if (ws.bufferedAmount > 4096) return false;
@@ -85,11 +89,14 @@
     function dial() {
       var my = ++id, p; tries = Math.min(tries, 5);
       try { p = pc = new RTCPeerConnection({ iceServers: [] }); } catch (e) { pc = null; wait = 1e15; return; }
-      var ch = p.createDataChannel('fast', { ordered: false, maxRetransmits: 0 });
-      ch.onopen = function () { if (my !== id) return; dc = ch; open = true; seen = now(); pingAt = 0; };
+      var ch; try { ch = p.createDataChannel('fast', { ordered: false, maxRetransmits: 0 }); } catch (e) { return fail(my); }
+      ch.onopen = function () { if (my !== id) return; dc = ch; open = true; seen = now(); pingAt = askAt = 0; };
       ch.onmessage = function (ev) {
         if (my !== id) return; seen = now(); tries = 0; var x = ev.data;
-        if (x.charAt(0) === '!') { if (parseInt(x.slice(1), 10) === pings) { S.rtt = Math.round(seen - sentPing); if (S.rtt > 150) netLate(S.rtt); } return; }
+        if (x.charAt(0) === '!') { // 물음에 온 답 '!몇 번째,왕복,…,서버가 받은 번호'
+          var a = x.split(','), k = parseInt(a[a.length - 1], 10); if (parseInt(x.slice(1), 10) === pings) S.rtt = Math.round(seen - pingAt);
+          if (askAt && seen - askAt > 150) netLate(seen - askAt); askAt = 0; headAt = seen; if (k > ack) { ack = k; ackAt = seen; } return;
+        }
         take(x, false);
       };
       ch.onclose = function () { fail(my); };
@@ -102,12 +109,13 @@
       if (!pc) { if (rtc && t > wait) dial(); return; }
       if (!open) return;
       if (t - seen > 6000 && !document.hidden) return fail(id);
-      if (t - pingAt > 1000) { pingAt = t; sentPing = t; try { dc.send('?' + (++pings) + ',' + (S.rtt == null ? '' : S.rtt)); } catch (e) { /* 닫히는 중 */ } }
+      // 조종기 게임은 서버에서 오는 것이 거의 없어서, 조용하면 더 자주 물음 (하나 빠졌다고 죽은 길로 보지 않게. askAt = 답을 못 받은 첫 물음 → 끊긴 시간을 재는 데 씀)
+      if (t - pingAt > 1000 || t - seen > 400) { pingAt = t; if (!askAt) askAt = t; try { dc.send('?' + (++pings) + ',' + (S.rtt == null ? '' : S.rtt) + ',' + got); } catch (e) { /* 닫히는 중 */ } }
     }
     var rtc = false;
     ws.onopen = function (ev) { if (S.onopen) S.onopen(ev); };
     ws.onmessage = function (ev) {
-      var x = ev.data;
+      var x = ev.data; wsAt = now();
       if (typeof x === 'string') {
         if (x.charAt(0) === MARK) return take(x.slice(1), true);
         if (x.indexOf('{"t":"link"') === 0) {

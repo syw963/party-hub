@@ -9,7 +9,7 @@
 // 쓰는 법 (게임 서버)
 //   const LINK = (() => { try { return require(path.join(process.env.HUB_DIR, 'link', 'server.js')); } catch { return null; } })();
 //   wss.on('connection', (ws, req) => { if (LINK) LINK.attach(ws, req); … });      // 폰이 빠른 길로 보낸 것도 ws의 'message'로 똑같이 들어옴
-//   if (LINK) LINK.fast(p.ws, 글); else p.ws.send(글);
+//   if (LINK) LINK.fast(p.ws, 글); else p.ws.send(글);      // 한 박자에 한 번만 (잇달아 두 번 부르면 뒤의 것은 버려질 수 있음)
 // 폰 쪽은 public/hubboot.js의 PartyLink. 순서 번호가 붙어 있어서 뒤늦게 온 옛것은 양쪽 모두 버림
 'use strict';
 const dgram = require('dgram');
@@ -43,13 +43,13 @@ function door(ws, L, pc, ready) {
     if (!s) { if (phones.size >= 8) return; s = dgram.createSocket('udp4'); phones.set(k, s); s.on('error', () => {}); s.on('message', (x) => { if (!shut) out.send(x, r.port, r.address, () => {}); }); s.bind(0, '127.0.0.1'); }
     s.send(b, inPort, '127.0.0.1', () => {});
   });
-  out.bind(0, '0.0.0.0', () => { if (!shut) ready(out.address().port); });
+  out.bind(0, L.host, () => { if (!shut) ready(out.address().port); });
   return { to(port) { inPort = port; }, close() { if (shut) return; shut = true; try { out.close(); } catch { /* 이미 닫힘 */ } for (const s of phones.values()) try { s.close(); } catch { /* 이미 닫힘 */ } } };
 }
 
 function attach(ws, req) {
   if (ws.link) return ws.link;
-  const L = ws.link = { on: false, rtc: false, seq: 0, ack: 0, ackAt: 0, headAt: 0, got: 0, pc: null, dc: null, seen: 0, stuck: 0, slowAt: 0, tryAt: 0, rest: 0, door: null, host: myIp(req), sentAt: new Float64Array(64), n: { fast: 0, slow: 0, skip: 0, late: 0 }, rtt: null };
+  const L = ws.link = { on: false, rtc: false, seq: 0, ack: 0, ackAt: 0, headAt: 0, got: 0, pc: null, dc: null, seen: 0, stuck: 0, deaf: 0, slowAt: 0, tryAt: 0, rest: 0, door: null, host: myIp(req), sentAt: new Float64Array(64), n: { fast: 0, slow: 0, skip: 0, late: 0 }, rtt: null };
   ws.on('message', (raw, bin) => { if (!bin) onText(ws, L, raw); });
   ws.on('close', () => drop(L));
   raw(ws, JSON.stringify({ t: 'link', v: 1, rtc: !!(rtc && L.host) }));
@@ -70,7 +70,7 @@ function take(ws, L, s) {
   const i = s.indexOf('|'), c = s.indexOf(','); if (i < 0 || c < 0 || c > i) return;
   const seq = Number(s.slice(0, c)), ack = Number(s.slice(c + 1, i));
   L.headAt = now(); if (ack > L.ack && ack <= L.seq) { L.ack = ack; L.ackAt = L.headAt; }
-  if (!seq || i + 1 >= s.length) return; // (받았다는 확인만)
+  if (!seq || i + 1 >= s.length || s.charCodeAt(i + 1) === 2) return; // (받았다는 확인만 · 겹겹이 싼 것은 안 받음)
   if (seq <= L.got) { L.n.late++; return; } // 더 새것이 이미 왔음
   L.got = seq; ws.emit('message', Buffer.from(s.slice(i + 1)), false);
 }
@@ -88,9 +88,9 @@ function signal(ws, L, m) {
   pc.onLocalCandidate((c) => { const p = / UDP \d+ 127\.0\.0\.1 (\d+) /i.exec(c); if (p && !inside) { D.to(Number(p[1])); inside = true; answer(); } });
   pc.onDataChannel((dc) => {
     if (L.pc !== pc) return; L.seen = now();
-    dc.onMessage((x) => {
-      if (L.dc !== dc) return; L.seen = now(); if (typeof x !== 'string' || x.length > MAX_IN) return;
-      if (x[0] === '?') { try { dc.sendMessage('!' + x.slice(1) + ',' + L.got); } catch { /* 닫히는 중 */ } const r = parseInt(x.split(',')[1], 10); if (r >= 0) L.rtt = r; return; } // 폰이 1초마다: 살아 있는지 · 왕복 시간
+    dc.onMessage((x) => { // (isAlive: 게임들이 5초마다 보는 '살아 있음'. 웹소켓만 막혀 있는 폰을 내보내지 않게)
+      if (L.dc !== dc) return; L.seen = now(); ws.isAlive = true; if (typeof x !== 'string' || x.length > MAX_IN) return;
+      if (x[0] === '?') { try { dc.sendMessage('!' + x.slice(1) + ',' + L.got); } catch { /* 닫히는 중 */ } const a = x.split(','), r = parseInt(a[1], 10), k = parseInt(a[2], 10); if (r >= 0) L.rtt = r; L.headAt = L.seen; if (k > L.ack && k <= L.seq) { L.ack = k; L.ackAt = L.seen; } return; } // 폰이 1초마다: 살아 있는지 · 왕복 시간
       take(ws, L, x);
     });
     dc.onClosed(() => { if (L.dc === dc) L.dc = null; });
@@ -113,7 +113,9 @@ function fast(ws, text) {
   if (t - L.tryAt > 150) L.rest = 3; L.tryAt = t; // (대기실처럼 서버가 쉬었다 보내는 것 → 폰이 '끊긴 시간'으로 세지 않게 별표를 붙임)
   const head = ',' + L.got + (L.rest > 0 ? (L.rest--, '*|') : '|') + text;
   // 빠른 길이 조용하거나(폰 전파가 끊겼거나 길이 죽음) 폰이 내 것만 못 받고 있으면 둘 다로 보냄: 먼저 살아난 쪽으로 이어지고, 겹친 것은 폰이 번호를 보고 버림
-  const wait = L.seq - L.ack, quiet = t - L.seen > PING_DEAD_MS || (wait >= LIMIT_N && t - L.ackAt > DEAF_MS && t - L.headAt < STUCK_MS);
+  // (deaf: 한 번 그러면 3초 동안. 웹소켓으로 하나 받았다고 바로 죽은 길로 돌아가지 않게)
+  const wait = L.seq - L.ack; if (wait >= LIMIT_N && t - L.ackAt > DEAF_MS && t - L.headAt < STUCK_MS) L.deaf = t + 3000;
+  const quiet = t - L.seen > PING_DEAD_MS || t < L.deaf;
   let n = 0, sent = false; const num = () => { if (!n) { n = ++L.seq; L.sentAt[n & 63] = t; } return n; };
   if (L.dc) {
     try {

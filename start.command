@@ -14,7 +14,7 @@ fi
 # 허브도 켤 때마다 최신으로 맞춤 (이 파일도 바뀌었을 수 있으니, 받은 뒤 새것으로 다시 시작)
 if [ -z "$HUB_PULLED" ] && [ -d .git ] && command -v git >/dev/null 2>&1; then
   git pull --ff-only -q 2>/dev/null || echo "  (허브를 최신으로 맞추지 못했어요 — 있는 그대로 켜요)"
-  HUB_PULLED=1 exec bash "./$(basename "$0")"
+  export HUB_PULLED=1; exec bash "./$(basename "$0")"
 fi
 ROOT="$(cd .. && pwd)"
 prep() { # 폴더 이름 패턴, 새로 받을 때 이름, 저장소 주소
