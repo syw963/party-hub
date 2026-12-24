@@ -48,6 +48,7 @@ function lanAddresses() {
 function lanHost() { const lan = lanAddresses(); return process.env.HOST_IP || (lan[0] && lan[0].address) || 'localhost'; }
 function joinUrl() { return `http://${lanHost()}:${port}/`; }
 function isLocal(sock) {
+  if (sock.partyOut) return false; // 밖(LTE · 다른 와이파이)에서 문(out/gate.js)을 거쳐 온 사람
   const a = (sock.remoteAddress || '').replace(/^::ffff:/, '');
   if (!a) return false;
   if (a === '127.0.0.1' || a === '::1') return true;
@@ -138,7 +139,7 @@ function send(ws, m) { if (ws.readyState === 1) ws.send(JSON.stringify(m)); }
 let pushTimer = null;
 function pushState() {
   if (pushTimer) return;
-  pushTimer = setTimeout(() => { pushTimer = null; const s = state(); for (const ws of clients) if (ws.role === 'h' || ws.role === 'p') send(ws, s); }, 50);
+  pushTimer = setTimeout(() => { pushTimer = null; const s = state(); for (const ws of clients) if (ws.role === 'h' || ws.role === 'p') send(ws, s); pushOut(); }, 50);
 }
 
 // ---------- HTTP ----------
@@ -172,6 +173,12 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': TYPES['.svg'], 'Cache-Control': 'no-store' });
     return res.end(qr.createSvgTag({ cellSize: 8, margin: 0, scalable: true }));
   }
+  if (p === '/out-qr.svg') { // 밖에서 들어오는 QR (열쇠가 들어 있어서 이 컴퓨터에만)
+    const link = isLocal(req.socket) ? outLink() : ''; if (!link) { res.writeHead(404); return res.end(); }
+    const qr = qrcode(0, 'M'); qr.addData(link); qr.make();
+    res.writeHead(200, { 'Content-Type': TYPES['.svg'], 'Cache-Control': 'no-store' });
+    return res.end(qr.createSvgTag({ cellSize: 8, margin: 0, scalable: true }));
+  }
   if (p === '/api/info') { res.writeHead(200, { 'Content-Type': TYPES['.json'], 'Cache-Control': 'no-store' }); return res.end(JSON.stringify({ url: joinUrl() })); }
   const file = path.normalize(path.join(PUBLIC_DIR, p));
   if (!file.startsWith(PUBLIC_DIR + path.sep)) { res.writeHead(403); return res.end(); }
@@ -183,9 +190,9 @@ const server = http.createServer((req, res) => {
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 8 * 1024 });
 wss.on('error', () => {});
 wss.on('connection', (ws, req) => {
-  ws.local = isLocal(req.socket); ws.role = null; ws.acct = null; ws.name = ''; ws.isAlive = true;
+  ws.local = isLocal(req.socket); ws.out = req.socket.partyOut || ''; ws.mine = ws.local && ownPage(req); ws.role = null; ws.acct = null; ws.name = ''; ws.isAlive = true;
   clients.add(ws); ws.on('error', () => {}); // (이상한 소식을 보낸 폰 하나 때문에 허브가 꺼지지 않게)
-  ws.on('pong', () => { ws.isAlive = true; });
+  ws.on('pong', () => { ws.isAlive = true; if (ws.out) send(ws, { t: 'beat' }); }); // (beat: 밖에서 온 폰이 죽은 연결을 알아채게)
   ws.on('message', (data) => { let m; try { m = JSON.parse(String(data)); } catch { return; } if (m && typeof m === 'object') onMessage(ws, m); });
   ws.on('close', () => { clients.delete(ws); pushState(); });
 });
@@ -198,27 +205,30 @@ function onMessage(ws, m) {
     ws.role = role; ws.game = typeof m.game === 'string' ? m.game : null; ws.name = cleanName(m.name);
     ws.acct = byToken(m.token);
     if (role === 'p') reply(ws, ws.acct ? { ok: true, id: ws.acct } : { ok: false, quiet: true, code: m.token ? 'expired' : 'none' });
-    send(ws, state());
+    send(ws, state()); if (big(ws)) send(ws, outState());
     // 게임 화면에 있는데 메인 화면이 다른 게임을 골라 둔 상태면 바로 그쪽으로 보냄
     if ((role === 'g' || role === 'gh') && current && current !== ws.game) sendGo(ws);
     return pushState();
   }
   if (m.t === 'net') return onNet(ws, m);
   if (m.t === 'netview') { ws.netview = !!m.on && ws.local; return pushNet(); }
+  if (m.t === 'out') return big(ws) && setOut(!!m.on);
   if (m.t === 'name') { ws.name = cleanName(m.name); return pushState(); }
   if (m.t === 'signup' || m.t === 'login') {
     if (ws.role !== 'p') return;
     const id = typeof m.id === 'string' ? m.id.trim() : '', pw = typeof m.pw === 'string' ? m.pw : '';
     if (!validId(id)) return reply(ws, { ok: false, code: 'bad_id' });
     if (pw.length < 1 || pw.length > 64) return reply(ws, { ok: false, code: 'bad_pw' });
+    if (ws.out && (outTry.full(ws.out) || (m.t === 'signup' ? outJoin : outWrong).full(ws.out))) return reply(ws, { ok: false, code: 'slow' }); // (밖에서 비밀번호를 마구 넣어 보거나, 맞는 비밀번호로도 허브를 붙들어 두지 못하게)
+    if (ws.out) outTry.hit(ws.out);
     if (m.t === 'signup') {
       if (has(id)) return reply(ws, { ok: false, code: 'taken' });
       if (Object.keys(accounts).length >= 500) return reply(ws, { ok: false, code: 'full' });
       const salt = crypto.randomBytes(8).toString('hex');
       accounts[id] = { salt, pw: hashPw(pw, salt), token: crypto.randomBytes(16).toString('hex'), made: Date.now() };
-      saveAccounts();
+      saveAccounts(); if (ws.out) outJoin.hit(ws.out);
       console.log(`  + 새 계정: ${id}`);
-    } else if (!has(id) || accounts[id].pw !== hashPw(pw, accounts[id].salt)) return reply(ws, { ok: false, code: 'wrong' });
+    } else if (!has(id) || accounts[id].pw !== hashPw(pw, accounts[id].salt)) { if (ws.out) outWrong.hit(ws.out); return reply(ws, { ok: false, code: 'wrong' }); }
     ws.acct = id;
     reply(ws, { ok: true, id, token: accounts[id].token });
     return pushState();
@@ -266,13 +276,42 @@ function netRow(ws) {
   const L = (ws.net || []).filter((x) => Date.now() - x.at < 60000); if (!L.length) return null;
   const max = (k) => Math.max(...L.map((x) => x[k] || 0)), last = L[L.length - 1], worst = L.reduce((a, b) => ((b.g || 0) > (a.g || 0) ? b : a));
   const gap = max('g'), fps = Math.round(L.reduce((a, x) => a + (x.f || 0), 0) / L.length);
-  return { name: ws.name || '(닉네임 없음)', path: last.p, rtt: last.r, gap, cuts: L.reduce((a, x) => a + (x.n || 0), 0), fps, slow: max('s'), why: gap >= 200 ? ((worst.s || 0) > gap * 0.7 ? 'slow' : 'cut') : fps && fps < 25 ? 'slow' : 'good' };
+  return { name: ws.name || '(닉네임 없음)', out: !!ws.out, path: last.p, rtt: last.r, gap, cuts: L.reduce((a, x) => a + (x.n || 0), 0), fps, slow: max('s'), why: gap >= 200 ? ((worst.s || 0) > gap * 0.7 ? 'slow' : 'cut') : fps && fps < 25 ? 'slow' : 'good' };
 }
 function pushNet() {
   const to = [...clients].filter((c) => c.netview && c.readyState === 1); if (!to.length) return;
   const m = { t: 'net', list: [...clients].filter((c) => c.role === 'g').map(netRow).filter(Boolean) }; for (const c of to) send(c, m);
 }
 setInterval(pushNet, 2000).unref();
+
+// ---------- 다른 네트워크에서 들어오기 (꺼져 있는 게 기본) ----------
+// 큰 화면의 버튼으로 켜면: 문(out/gate.js, 이 컴퓨터 안에만 열림, 켤 때마다 새 열쇠) + 다리(out/tunnel.js, Cloudflare를 거쳐 밖에서 문까지).
+// 같은 와이파이로 하는 길과는 따로라서, 여기서 무슨 일이 나도 게임은 그대로 함
+let GATE = null, TUNNEL = null; try { GATE = require('./out/gate.js'); TUNNEL = require('./out/tunnel.js'); } catch (e) { console.log('  ! 밖에서 들어오기를 쓸 수 없어요: ' + e.message); }
+const never = { full: () => true, hit() {} }, outWrong = GATE ? GATE.limiter(8, 40, 60000) : never, outJoin = GATE ? GATE.limiter(12, Infinity, 3600000) : never, outTry = GATE ? GATE.limiter(30, Infinity, 60000) : never; // 밖에서: 틀린 비밀번호 1분에 8번(모두 합쳐 40번) · 가입 1시간에 12번 · 맞든 틀리든 1분에 30번 (한 통신사의 여러 폰이 같은 주소로 보일 수 있음)
+const out = { st: 'off', msg: '', url: '', gate: null, tunnel: null, turn: 0, last: '' };
+const outLog = (s) => console.log('  [밖에서 들어오기] ' + s);
+const outLink = () => (out.st === 'on' && out.gate ? out.url + '/~in/' + out.gate.key : '');
+const big = (ws) => ws.mine && (ws.role === 'h' || ws.role === 'gh');
+// 우리 큰 화면이 연 웹소켓인지: 이 컴퓨터의 브라우저로 연 다른 사이트가 몰래 켜거나 열쇠를 보지 못하게
+function ownPage(req) {
+  try { const a = new URL(req.headers.origin).hostname, b = new URL('http://' + req.headers.host).hostname; return a === b && (a === 'localhost' || /\.local$/.test(a) || net.isIP(a.replace(/^\[|\]$/g, '')) > 0); } catch { return false; }
+}
+function outState() { return { t: 'out', st: out.st, msg: out.msg, link: outLink(), n: [...clients].filter((c) => c.out && (c.role === 'p' || c.role === 'g')).length }; }
+function pushOut() { const m = outState(), s = JSON.stringify(m); if (s === out.last) return; out.last = s; for (const c of clients) if (big(c)) send(c, m); }
+function outSay(st, msg, url) { if (st !== out.st) outLog({ off: '껐어요', starting: '켜는 중…', on: '켜졌어요', error: msg }[st]); out.st = st; out.msg = msg || ''; out.url = url || ''; pushOut(); }
+function closeOut() { out.turn++; const { gate, tunnel, awake } = out; out.gate = out.tunnel = out.awake = null; if (awake) awake.kill(); try { if (tunnel) tunnel.stop(); } catch (e) { outLog(e.message); } try { if (gate) gate.close(); } catch (e) { outLog(e.message); } }
+async function setOut(on) {
+  if (!on) { if (out.st === 'off') return; closeOut(); return outSay('off'); }
+  if (out.st === 'on' || out.st === 'starting' || shuttingDown) return;
+  if (!GATE || !TUNNEL) return outSay('error', '필요한 파일이 없어요. 허브 폴더를 새로 받아 주세요');
+  closeOut(); const my = out.turn; outSay('starting', '준비하고 있어요');
+  if (process.platform === 'darwin') { out.awake = spawn('/usr/bin/caffeinate', ['-i', '-w', String(process.pid)], { stdio: 'ignore' }); out.awake.on('error', () => {}); } // (폰만 쓰고 있으면 맥은 아무도 없는 줄 알고 잠듦 → 켜 둔 동안만 안 자게)
+  try {
+    const g = GATE.create({ hub: server, games: GAMES, pub: PUBLIC_DIR, hubPort: port, log: outLog }); await g.open(); if (my !== out.turn) return g.close(); out.gate = g;
+    out.tunnel = TUNNEL.start({ port: g.port, dir: path.join(DATA_DIR, 'bin'), log: outLog, say: (st, msg, url) => { if (my !== out.turn) return; if (st === 'error') closeOut(); outSay(st, msg, url); } });
+  } catch (e) { outLog(e.message); if (my === out.turn) { closeOut(); outSay('error', '켜지 못했어요. 다시 눌러 주세요'); } }
+}
 
 // ---------- 빠른 길 부품 ----------
 // 게임들이 쓰는 link/server.js의 부품(node-datachannel). 허브만 새로 받고 설치를 안 했으면 여기서 설치 (인터넷이 없거나 안 되면 웹소켓으로 그대로 함)
@@ -290,11 +329,11 @@ function ensureLink() {
 let shuttingDown = false;
 function shutdown() {
   if (shuttingDown) return; shuttingDown = true;
-  for (const g of GAMES) if (g.child) try { g.child.kill(); } catch { /* 무시 */ }
+  setOut(false); for (const g of GAMES) if (g.child) try { g.child.kill(); } catch { /* 무시 */ }
   saveAccounts(true);
   setTimeout(() => process.exit(0), 300);
 }
-process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown); process.on('SIGHUP', shutdown); // (SIGHUP: 터미널 창을 닫음)
 
 (async () => {
   if (!(await portFree(port))) { const p2 = await pickPort(port + 1, []); if (!p2) { console.error('  쓸 수 있는 포트가 없어요'); process.exit(1); } port = p2; }

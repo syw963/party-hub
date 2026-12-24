@@ -63,9 +63,14 @@
   'use strict';
   var $ = function (id) { return document.getElementById(id); };
   var ls = { get: function (k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }, set: function (k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
-  var token = ls.get('hub_token'), acct = null, ws = null, retry = 0, st = null;
+  var OUT = !!window.PARTY_OUT; // 다른 네트워크(LTE 등)에서 문(out/gate.js)을 거쳐 온 폰: 허브와 게임이 모두 한 주소에 있음
+  var token = ls.get('hub_token'), acct = null, ws = null, retry = 0, st = null, lost = '', at = 0;
+  if (OUT) { // 밖에서: 네트워크가 바뀌면 끊긴 줄도 모르고 멈춰 있는 폰이 있음 → 5초마다 오던 것이 15초 없으면 새로 이음
+    setInterval(function () { if (!ws || ws.readyState !== 1 || document.hidden || performance.now() - at < 15000) return; var f = ws.onclose; ws.onclose = null; ws.close(); f(); }, 1000);
+    document.addEventListener('visibilitychange', function () { at = performance.now(); });
+  }
   $('name').value = ls.get('hub_name');
-  var ERR = { bad_id: '아이디는 2~16자 (한글 · 영문 · 숫자 · _)', bad_pw: '비밀번호를 입력해 주세요', taken: '이미 있는 아이디예요', wrong: '아이디나 비밀번호가 틀렸어요', full: '계정이 너무 많아요', expired: '다시 로그인해 주세요' };
+  var ERR = { bad_id: '아이디는 2~16자 (한글 · 영문 · 숫자 · _)', bad_pw: '비밀번호를 입력해 주세요', taken: '이미 있는 아이디예요', wrong: '아이디나 비밀번호가 틀렸어요', full: '계정이 너무 많아요', expired: '다시 로그인해 주세요', slow: '여러 번 해서 잠깐 쉬어요. 조금 뒤에 다시 해 주세요' };
   function send(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
   function name() { return $('name').value.trim(); }
   function curGame() { return st && st.game ? st.games.filter(function (x) { return x.id === st.game && x.port; })[0] || null : null; }
@@ -76,15 +81,15 @@
     $('enter').hidden = !g; if (g) $('enter').textContent = g.name + '로 들어가기';
     $('waitbox').classList.toggle('go', !!g);
   }
-  function go(port) { // 고른 게임으로 넘어감: 로그인 표와 닉네임을 주소 뒤에 실어서
+  function go(port, game) { // 고른 게임으로 넘어감: 로그인 표와 닉네임을 주소 뒤에 실어서
     if (!name()) { $('msg').textContent = '닉네임을 정하면 바로 넘어가요'; $('name').focus(); return; }
-    location.href = location.protocol + '//' + location.hostname + ':' + port + '/#hub=' + encodeURIComponent(acct ? token : '') + '&name=' + encodeURIComponent(name());
+    location.href = (OUT ? '/~go/' + game : location.protocol + '//' + location.hostname + ':' + port + '/') + '#hub=' + encodeURIComponent(acct ? token : '') + '&name=' + encodeURIComponent(name());
   }
   function connect() {
-    ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
-    ws.onopen = function () { retry = 0; send({ t: 'hi', role: 'p', token: token, name: name() }); };
+    ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + (OUT ? '/~hub/ws' : '/ws'));
+    ws.onopen = function () { at = performance.now(); retry = 0; if (OUT && lost) $('msg').textContent = lost = ''; send({ t: 'hi', role: 'p', token: token, name: name() }); };
     ws.onmessage = function (ev) {
-      var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+      at = performance.now(); var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
       if (m.t === 'acct') {
         if (m.ok && !m.out) { acct = m.id; if (m.token) { token = m.token; ls.set('hub_token', token); } $('msg').textContent = ''; $('apw').value = ''; }
         else if (m.ok) { acct = null; token = ''; ls.set('hub_token', ''); }
@@ -92,19 +97,19 @@
         render();
       } else if (m.t === 'state') {
         var first = !st; st = m; render();
-        if (first && acct && name() && curGame()) go(curGame().port); // 로그인해 둔 폰은, 이미 고른 게임이 있으면 바로 넘어감
+        if (first && acct && name() && curGame()) go(curGame().port, st.game); // 로그인해 둔 폰은, 이미 고른 게임이 있으면 바로 넘어감
       } else if (m.t === 'go') {
-        go(m.port);
+        go(m.port, m.game);
       }
     };
-    ws.onclose = function () { retry = Math.min(retry + 1, 6); setTimeout(connect, 500 * retry); };
+    ws.onclose = function () { retry = Math.min(retry + 1, 6); if (OUT && retry > 2) $('msg').textContent = lost = '연결이 끊겼어요. 큰 화면의 QR을 다시 찍거나, 새 링크를 받아 주세요'; setTimeout(connect, 500 * retry); }; // (밖에서 오는 주소는 켤 때마다 바뀜)
   }
   function account(kind) { $('msg').textContent = ''; send({ t: kind, id: $('aid').value.trim(), pw: $('apw').value }); }
   $('login').addEventListener('click', function () { account('login'); });
   $('signup').addEventListener('click', function () { account('signup'); });
   $('apw').addEventListener('keydown', function (e) { if (e.key === 'Enter') account('login'); });
   $('logout').addEventListener('click', function () { send({ t: 'logout' }); });
-  $('enter').addEventListener('click', function () { var g = curGame(); if (g) go(g.port); });
+  $('enter').addEventListener('click', function () { var g = curGame(); if (g) go(g.port, g.id); });
   $('name').addEventListener('input', function () { ls.set('hub_name', name()); send({ t: 'name', name: name() }); $('msg').textContent = ''; render(); });
   render(); connect();
 })();
