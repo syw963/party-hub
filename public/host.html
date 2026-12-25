@@ -45,6 +45,8 @@
   .chip i { font-style: normal; color: #ffd23a; margin-left: .4vw; font-size: 1vw; }
   .chip em { font-style: normal; color: #8b90a3; margin-left: .4vw; font-size: 1vw; }
   .empty { color: #6d7286; font-size: 1.2vw; }
+  #talk { display: flex; align-items: center; gap: 1.6vw; } #talk > div { flex: 1; min-width: 0; } #talk .btn { flex: none; font-size: 1.3vw; padding: 1.2vh 1.8vw; } #talk .btn.go { background: #ff3d8b; border-color: #ff3d8b; }
+  #talk p { font-size: 1.15vw; line-height: 1.5; color: #9a9fb3; margin-top: .4vh; word-break: keep-all; } #talk p.bad { color: #ff8fb0; } #talk p.on { color: #3ddc5b; }
 </style>
 </head>
 <body>
@@ -66,6 +68,7 @@
 <div class="right">
   <h2>게임 고르기</h2>
   <div class="games" id="games"></div>
+  <div class="card" id="talk"><div><h2>음성 대화</h2><p id="talkmsg"></p></div><button class="btn go" id="talkbtn" type="button">켜기</button></div>
   <div class="card"><h2 id="pcount">접속한 사람</h2><div id="people"></div></div>
   <p class="hint" style="text-align:left">게임 화면 왼쪽 위 <b>← 게임 고르기</b>를 누르면 여기로 돌아와요. 폰은 다음 게임을 고를 때까지 지금 게임에 있어요.</p>
 </div>
@@ -97,7 +100,7 @@
     ppl.forEach(function (p) {
       var c = document.createElement('span'); c.className = 'chip'; c.textContent = p.name || '(닉네임 없음)';
       var i = document.createElement('i'); i.textContent = p.id ? p.id : '손님'; c.appendChild(i);
-      var w = document.createElement('em'); w.textContent = where[p.where] || ''; c.appendChild(w);
+      var w = document.createElement('em'); w.textContent = (where[p.where] || '') + (p.mic ? ' · 마이크 켬' : ''); c.appendChild(w);
       pb.appendChild(c);
     });
   }
@@ -125,6 +128,15 @@
     if (navigator.clipboard) navigator.clipboard.writeText(out.link).then(function () { done(true); }, old); else old();
   });
   renderOut();
+  // 음성 대화: 허브가 { st: off · starting · on · error, msg, n 마이크를 켠 사람 }을 보내 줌
+  var talk = { st: 'off' };
+  function renderTalk() {
+    var s = talk.st, p = $('talkmsg'), b = $('talkbtn'); p.className = s === 'error' ? 'bad' : s === 'on' ? 'on' : '';
+    p.textContent = s === 'on' ? (talk.n ? '지금 ' + talk.n + '명이 마이크를 켰어요' : '켜졌어요. 폰에서 마이크 버튼을 누르면 돼요') : s === 'starting' ? (talk.msg || '켜는 중이에요') : s === 'error' ? talk.msg : '게임하면서 폰 마이크로 서로 이야기해요. 마이크에 필요한 바깥 주소(왼쪽 아래)가 같이 켜져요';
+    b.textContent = s === 'on' ? '끄기' : s === 'starting' ? '그만두기' : s === 'error' ? '다시 켜기' : '켜기'; b.classList.toggle('go', s === 'off' || s === 'error');
+  }
+  $('talkbtn').addEventListener('click', function () { send({ t: 'v', do: 'power', on: talk.st === 'off' || talk.st === 'error' }); });
+  renderTalk();
   function connect() {
     ws = new WebSocket('ws://' + location.host + '/ws');
     ws.onopen = function () { retry = 0; send({ t: 'hi', role: 'h' }); };
@@ -132,6 +144,7 @@
       var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
       if (m.t === 'state') { st = m; render(); }
       else if (m.t === 'out') { out = m; renderOut(); }
+      else if (m.t === 'v') { talk = m; renderTalk(); }
       else if (m.t === 'go') location.href = location.protocol + '//' + location.hostname + ':' + m.port + '/host';
     };
     ws.onclose = function () { retry = Math.min(retry + 1, 6); setTimeout(connect, 500 * retry); };

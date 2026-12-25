@@ -1,7 +1,8 @@
 // 게임 화면(카트 · 페인트볼)에 붙는 허브 연결. 게임 서버가 /hub.js로 이 파일 앞에 HUB_CFG를 붙여서 보내 줌 (허브 없이 켜면 window.HUB = null).
 //  - 허브에서 넘어올 때 주소 뒤(#hub=표&name=닉네임)에 실려 온 로그인 표와 닉네임을 이 게임 주소의 저장소에 넣어 둠
 //  - 허브와 연결해 두고, 메인 화면이 다른 게임을 고르면 그 게임으로 넘어감
-//  - 게임 메인 화면(/host)에는 '게임 고르기' · '연결 상태' 버튼을 붙임
+//  - 게임 메인 화면(/host)에는 '게임 고르기' · '음성 대화' · '연결 상태' 버튼을 붙임
+//  - 큰 화면에서 음성 대화를 켜면 폰에 마이크 버튼을 붙임 (voice.js)
 //  - 폰이 게임 서버와 잇는 길 PartyLink (위치처럼 자주 가는 것은 늦은 것을 건너뜀, 서버 쪽은 link/server.js)
 (function () {
   'use strict';
@@ -15,16 +16,27 @@
     var q = new URLSearchParams(location.hash.slice(1));
     ls.set('hub_token', q.get('hub') || '');
     if (q.get('name')) ls.set('hub_name', q.get('name'));
+    if (OUT && q.get('voice')) { // 음성 대화를 하려고 같은 와이파이의 주소(http)에서 옮겨 온 폰: 하던 게임의 내 열쇠 · 설정을 그대로 이어 씀 (voice.js의 fly)
+      try { sessionStorage.setItem('party_voice', JSON.stringify({ how: q.get('voice') === 'room' ? 'room' : 'away', mic: true, ear: true, pass: q.get('pass') || '' })); if (/^http:\/\/(10|192\.168|172\.(1[6-9]|2\d|3[01]))\.[\d.]+(:\d+)?$/.test(q.get('from') || '')) sessionStorage.setItem('party_from', q.get('from')); } catch (e) { /* 저장을 막아 둔 브라우저 */ }
+      try { var kept = JSON.parse(q.get('keep') || '{}'); Object.keys(kept).forEach(function (k) { if (!/^hub_/.test(k)) ls.set(k, String(kept[k])); }); } catch (e) { /* 깨진 것 */ }
+    }
+    if (!OUT) try { if (q.has('talk')) { var tv = JSON.parse(q.get('talk') || 'null'); if (tv) sessionStorage.setItem('party_voice', JSON.stringify({ how: tv.how === 'room' ? 'room' : 'away', mic: false, ear: tv.ear !== false })); else sessionStorage.removeItem('party_voice'); } } catch (e) { /* 저장을 막아 둔 브라우저 */ }
     try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* 무시 */ }
   }
   var base = location.protocol + '//' + location.hostname + ':' + C.port + '/';
+  // 아이폰은 마이크를 켜고 끌 때 게임 소리(AudioContext)가 멎거나 작아진 채 남음 → voice.js가 다시 켤 수 있게 게임이 만든 것을 모아 둠
+  if (!isHost && /iP(hone|ad|od)|Macintosh/.test(navigator.userAgent) && window.Proxy) ['AudioContext', 'webkitAudioContext'].forEach(function (k) {
+    var A = window[k]; if (!A) return; window.PARTY_ACS = window.PARTY_ACS || [];
+    try { window[k] = new Proxy(A, { construct: function (T, a) { var c = new (Function.prototype.bind.apply(T, [null].concat(Array.prototype.slice.call(a))))(); window.PARTY_ACS.push(c); return c; } }); } catch (e) { /* 그냥 둠 */ }
+  });
+  function listen() { try { return OUT ? '' : '&talk=' + encodeURIComponent(sessionStorage.getItem('party_voice') || ''); } catch (e) { return ''; } } // 듣기만 하는 폰: 같은 와이파이에서는 게임마다 주소가 달라서, 들고 가야 이어짐
   var H = window.HUB = {
     game: C.game, port: C.port, host: isHost, out: OUT, url: OUT ? location.origin + '/~go/hub' : base,
     token: ls.get('hub_token'), name: ls.get('hub_name'),
     setName: function (n) { n = String(n || '').trim(); if (!n) return; H.name = n; ls.set('hub_name', n); sendHub({ t: 'name', name: n }); },
     go: function (game, port) { // 다른 게임으로 (로그인 표와 닉네임을 주소 뒤에 실어서)
       var to = OUT ? location.origin + '/~go/' + game : location.protocol + '//' + location.hostname + ':' + port + '/';
-      location.href = isHost ? to + 'host' : to + '#hub=' + encodeURIComponent(H.token) + '&name=' + encodeURIComponent(H.name);
+      location.href = isHost ? to + 'host' : to + '#hub=' + encodeURIComponent(H.token) + '&name=' + encodeURIComponent(H.name) + listen();
     },
     home: function () { sendHub({ t: 'home' }); setTimeout(function () { location.href = base + 'host'; }, 120); }
   };
@@ -173,11 +185,12 @@
   function sendHub(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
   function connect() {
     try { ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + (OUT ? location.host + '/~hub/ws' : location.hostname + ':' + C.port + '/ws')); } catch (e) { return; }
-    ws.onopen = function () { hubAt = now(); retry = 0; clearTimeout(downAt); downAt = 0; if (lost) { lost.remove(); lost = null; } if (box) setTimeout(function () { sendHub({ t: 'netview', on: !!box }); }, 300); sendHub({ t: 'hi', role: isHost ? 'gh' : 'g', game: C.game, token: H.token, name: H.name }); };
+    ws.onopen = function () { hubAt = now(); retry = 0; clearTimeout(downAt); downAt = 0; if (lost) { lost.remove(); lost = null; } if (box) setTimeout(function () { sendHub({ t: 'netview', on: !!box }); }, 300); sendHub({ t: 'hi', role: isHost ? 'gh' : 'g', game: C.game, token: H.token, name: H.name }); if (V) V.hello(); if (talkBox) sendHub({ t: 'v', do: 'view', on: true }); };
     ws.onmessage = function (ev) {
       hubAt = now(); var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
       if (m.t === 'net') return showNet(m.list);
       if (m.t === 'out') return showOut(m);
+      if (m.t === 'v') return isHost ? showTalk(m) : toVoice(m);
       if (m.t === 'go' && m.game !== C.game && m.port) H.go(m.game, m.port);
     };
     ws.onclose = function () { retry = Math.min(retry + 1, 6); setTimeout(connect, 600 * retry); if (OUT && !downAt) downAt = setTimeout(sayLost, 12000); };
@@ -185,6 +198,16 @@
   }
   function sayLost() { // 밖에서 온 폰: 바깥 주소가 바뀌었으면 아무리 기다려도 안 이어짐 → 알려 줌
     lost = el('div', 'position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:99999;width:max-content;max-width:calc(100vw - 32px);box-sizing:border-box;padding:12px 16px;border-radius:14px;background:rgba(20,21,28,.96);color:#fff;font:700 15px/1.45 system-ui,sans-serif;text-align:center;pointer-events:none', '계속 안 이어지면 새 QR이나 새 링크로 다시 들어와 주세요'); document.body.appendChild(lost);
+    var from = ''; try { from = sessionStorage.getItem('party_from') || ''; } catch (e) { /* 저장을 막아 둔 브라우저 */ } if (!from) return; // 음성 대화를 하려고 같은 와이파이에서 옮겨 왔던 폰: 원래 주소로 (거기 남아 있는 열쇠로 같은 사람이 됨)
+    lost.textContent = '바깥 주소가 끊겼어요'; var b = el('button', 'display:block;margin:8px auto 0;padding:10px 16px;border:0;border-radius:10px;background:#ff3d8b;color:#fff;font:700 15px/1 system-ui,sans-serif;pointer-events:auto', '와이파이로 돌아가기'); b.type = 'button'; b.onclick = function () { location.href = from; }; ['touchstart', 'touchend', 'pointerdown', 'pointerup', 'click'].forEach(function (k) { b.addEventListener(k, function (ev) { ev.stopPropagation(); }, { passive: true }); }); lost.appendChild(b);
+  }
+  // 음성 대화(폰): 큰 화면에서 켰을 때만 voice.js를 불러옴
+  var V = null, vq = [];
+  function toVoice(m) {
+    if (V) return V.take(m); if (!vq.length && !(m.do === 'state' && m.on)) { if (m.do === 'state') try { sessionStorage.removeItem('party_voice'); } catch (e) { /* 저장을 막아 둔 브라우저 */ } return; } // (꺼졌으면, 나중에 다시 켰을 때 저절로 마이크가 켜지지 않게)
+    if (vq.push(m) > 1) return; var s = document.createElement('script'); s.src = OUT ? '/~hub/voice.js' : base + 'voice.js';
+    s.onload = function () { if (!window.PartyVoice) return; V = window.PartyVoice({ send: sendHub, out: OUT, game: C.game, stun: C.stun, token: function () { return H.token; }, name: function () { return H.name; } }); vq.splice(0).forEach(V.take); };
+    s.onerror = function () { s.remove(); setTimeout(function () { var l = vq[vq.length - 1]; vq = []; toVoice(l); }, 3000); }; (document.head || document.documentElement).appendChild(s);
   }
   connect();
   // 게임 메인 화면: '연결 상태'를 누르면 폰마다 최근 1분이 어땠는지 (다시 누르면 닫힘)
@@ -221,6 +244,16 @@
       cp.onclick = function () { navigator.clipboard.writeText(m.link).then(function () { cp.textContent = '복사했어요'; }, function () { cp.textContent = '복사가 안 돼요'; }); }; outBox.appendChild(cp);
     }
   }
+  // 음성 대화(큰 화면): 켜고 끄기 · 지금 누가 말하는지
+  var talkBox = null, talk = { st: 'off', list: [] };
+  function showTalk(m) {
+    if (m.do !== 'state') return; talk = m; if (!talkBox) return; talkBox.textContent = '';
+    var on = m.st === 'on', big = 'width:100%;margin-top:10px;padding:10px;border:0;border-radius:10px;color:#fff;font:700 14px/1 system-ui,sans-serif;cursor:pointer;background:';
+    talkBox.appendChild(el('div', 'font-weight:800;margin-bottom:8px', '음성 대화'));
+    talkBox.appendChild(el('div', 'color:' + (m.st === 'error' ? '#ff8fb0' : '#b9bccb'), on ? (m.list.length ? '초록색이 지금 말하는 사람이에요' : '폰에서 마이크 버튼을 누르면 이야기할 수 있어요') : m.st === 'starting' ? (m.msg || '켜는 중이에요') : m.st === 'error' ? m.msg : '게임하면서 폰 마이크로 서로 이야기해요. 켜면 링크를 아는 사람이 밖에서도 들어올 수 있는 주소가 같이 열려요'));
+    if (on && m.list.length) { var L = el('div', 'display:flex;flex-wrap:wrap;gap:6px;margin-top:10px'); m.list.forEach(function (p) { L.appendChild(el('span', 'padding:5px 10px;border-radius:999px;background:' + (p.talk ? '#1f9d55' : '#33374a') + (p.up ? '' : ';opacity:.5'), p.name + (!p.up ? ' (잇는 중)' : p.mic ? '' : p.ear ? ' (듣기만)' : ' (쉬는 중)'))); }); talkBox.appendChild(L); }
+    var b = el('button', big + (m.st === 'on' ? '#33374a' : '#ff3d8b'), on ? '끄기' : m.st === 'starting' ? '그만두기' : '켜기'); b.type = 'button'; b.onclick = function () { sendHub({ t: 'v', do: 'power', on: m.st === 'off' || m.st === 'error' }); }; talkBox.appendChild(b);
+  }
   if (isHost) {
     var add = function () {
       var b = document.createElement('button');
@@ -230,7 +263,7 @@
       document.body.appendChild(b);
       var n = b.cloneNode(true); n.textContent = '연결 상태'; n.style.left = (12 + b.offsetWidth + 8) + 'px'; n.style.transition = 'opacity .3s'; // (아래에 두면 범퍼 · 동굴 제목을 가림)
       n.onclick = function () {
-        if (box) { box.remove(); box = null; return sendHub({ t: 'netview', on: false }); }
+        if (box) { box.remove(); box = null; return sendHub({ t: 'netview', on: false }); } if (talkBox) v.onclick(); // (같은 자리에 열리니 하나만)
         box = el('div', 'position:fixed;left:12px;top:56px;z-index:99999;width:min(420px,calc(100vw - 24px));padding:12px 14px;border-radius:14px;background:rgba(20,21,28,.94);color:#fff;font:14px/1.4 system-ui,sans-serif');
         document.body.appendChild(box); showNet([]); sendHub({ t: 'netview', on: true });
       };
@@ -238,10 +271,17 @@
       var o = outBtn = n.cloneNode(true); o.textContent = '밖에서 들어오는 QR'; o.style.left = (12 + b.offsetWidth + 8 + n.offsetWidth + 8) + 'px'; o.style.display = out ? '' : 'none';
       o.onclick = function () { if (outBox) { outBox.remove(); outBox = null; return; } outBox = el('div', 'position:fixed;right:12px;top:12px;z-index:99999;width:min(320px,40vw);padding:14px;border-radius:14px;background:rgba(20,21,28,.94);color:#fff;font:14px/1.4 system-ui,sans-serif'); document.body.appendChild(outBox); if (out) showOut(out); };
       document.body.appendChild(o);
+      var v = n.cloneNode(true); v.textContent = '음성 대화'; v.style.left = (12 + b.offsetWidth + 8) + 'px'; document.body.appendChild(v);
+      n.style.left = (12 + b.offsetWidth + 8 + v.offsetWidth + 8) + 'px'; o.style.left = (12 + b.offsetWidth + 8 + v.offsetWidth + 8 + n.offsetWidth + 8) + 'px';
+      v.onclick = function () {
+        if (talkBox) { talkBox.remove(); talkBox = null; return sendHub({ t: 'v', do: 'view', on: false }); } if (box) n.onclick();
+        talkBox = el('div', 'position:fixed;left:12px;top:56px;z-index:99999;width:min(360px,calc(100vw - 24px));box-sizing:border-box;padding:14px;border-radius:14px;background:rgba(20,21,28,.94);color:#fff;font:14px/1.45 system-ui,sans-serif;word-break:keep-all');
+        document.body.appendChild(talkBox); showTalk(talk.do ? talk : { do: 'state', st: 'off', list: [] }); sendHub({ t: 'v', do: 'view', on: true });
+      };
       // 마우스를 움직일 때만 보임 (경기 중에 큰 화면의 점수 · 산소를 가리지 않게)
-      var hide = 0, see = function (on) { [[n, box], [o, outBox]].forEach(function (p) { var v = on || !!p[1]; p[0].style.opacity = v ? '.8' : '0'; p[0].style.pointerEvents = v ? 'auto' : 'none'; }); };
+      var hide = 0, see = function (on) { [[n, box], [o, outBox], [v, talkBox]].forEach(function (p) { var y = on || !!p[1]; p[0].style.opacity = y ? '.8' : '0'; p[0].style.pointerEvents = y ? 'auto' : 'none'; }); };
       var show = function () { see(true); clearTimeout(hide); hide = setTimeout(function () { see(false); }, 5000); };
-      document.addEventListener('mousemove', show); n.addEventListener('click', show); o.addEventListener('click', show); show();
+      document.addEventListener('mousemove', show); n.addEventListener('click', show); o.addEventListener('click', show); v.addEventListener('click', show); show();
     };
     if (document.body) add(); else document.addEventListener('DOMContentLoaded', add);
   }

@@ -17,6 +17,7 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const ACC_FILE = path.join(DATA_DIR, 'accounts.json');
 let port = Number(process.env.PORT) || 3000;
+let LINK = null, voice = null; // 폰과 곧장 잇는 길 · 음성 대화 (부품을 확인한 뒤에 켬, 맨 아래 '시작')
 
 // ---------- 게임 폴더 찾기 (허브 폴더 옆) ----------
 function findDir(envName, re) {
@@ -130,7 +131,7 @@ let current = null; // 메인 화면에서 고른 게임 ('kart' | 'paint' | 'fe
 const clients = new Set();
 function people() {
   const out = [];
-  for (const ws of clients) if (ws.role === 'p' || ws.role === 'g') out.push({ name: ws.name || '', id: ws.acct || null, where: ws.role === 'g' ? ws.game : 'hub' });
+  for (const ws of clients) if (ws.role === 'p' || ws.role === 'g') out.push({ name: ws.name || '', id: ws.acct || null, where: ws.role === 'g' ? ws.game : 'hub', mic: ws.voice && ws.voice.up && ws.voice.mic ? 1 : 0 });
   return out;
 }
 function state() {
@@ -188,14 +189,14 @@ const server = http.createServer((req, res) => {
 
 // ---------- WebSocket ----------
 // role: 'p' 허브 화면의 폰 · 'h' 허브 메인 화면 · 'g' 게임 화면의 폰 · 'gh' 게임 메인 화면 (게임 화면 쪽은 hubboot.js가 붙음)
-const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 8 * 1024 });
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16 * 1024 }); // (음성 대화를 잇는 글이 4000자쯤)
 wss.on('error', () => {});
 wss.on('connection', (ws, req) => {
-  ws.local = isLocal(req.socket); ws.out = req.socket.partyOut || ''; ws.mine = ws.local && ownPage(req); ws.role = null; ws.acct = null; ws.name = ''; ws.isAlive = true;
+  ws.local = isLocal(req.socket); ws.out = req.socket.partyOut || ''; ws.own = !!ws.out || ownPage(req); ws.mine = ws.local && ws.own; ws.role = null; ws.acct = null; ws.name = ''; ws.voice = null; ws.host = LINK.myIp(req); ws.isAlive = true;
   clients.add(ws); ws.on('error', () => {}); // (이상한 소식을 보낸 폰 하나 때문에 허브가 꺼지지 않게)
   ws.on('pong', () => { ws.isAlive = true; if (ws.out) send(ws, { t: 'beat' }); }); // (beat: 밖에서 온 폰이 죽은 연결을 알아채게)
-  ws.on('message', (data) => { let m; try { m = JSON.parse(String(data)); } catch { return; } if (m && typeof m === 'object') onMessage(ws, m); });
-  ws.on('close', () => { clients.delete(ws); pushState(); });
+  ws.on('message', (data) => { let m; try { m = JSON.parse(String(data)); } catch { return; } if (m && typeof m === 'object') try { onMessage(ws, m); } catch (e) { console.log('  ! 이상한 소식을 버렸어요: ' + e.message); } });
+  ws.on('close', () => { clients.delete(ws); if (voice) voice.gone(ws); pushState(); });
 });
 const cleanName = (s) => String(s == null ? '' : s).replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 12);
 function reply(ws, o) { send(ws, Object.assign({ t: 'acct' }, o)); }
@@ -206,7 +207,7 @@ function onMessage(ws, m) {
     ws.role = role; ws.game = typeof m.game === 'string' ? m.game : null; ws.name = cleanName(m.name);
     ws.acct = byToken(m.token);
     if (role === 'p') reply(ws, ws.acct ? { ok: true, id: ws.acct } : { ok: false, quiet: true, code: m.token ? 'expired' : 'none' });
-    send(ws, state()); if (big(ws)) send(ws, outState());
+    send(ws, state()); if (big(ws)) send(ws, outState()); send(ws, talkState(ws)); // (꺼져 있어도 알려 줌: 폰이 잠든 사이에 껐으면, 깨어난 폰이 마이크를 놓게)
     // 게임 화면에 있는데 메인 화면이 다른 게임을 골라 둔 상태면 바로 그쪽으로 보냄
     if ((role === 'g' || role === 'gh') && current && current !== ws.game) sendGo(ws);
     return pushState();
@@ -214,6 +215,7 @@ function onMessage(ws, m) {
   if (m.t === 'net') return onNet(ws, m);
   if (m.t === 'netview') { ws.netview = !!m.on && ws.local; return pushNet(); }
   if (m.t === 'out') return big(ws) && setOut(!!m.on);
+  if (m.t === 'v') return onVoice(ws, m);
   if (m.t === 'name') { ws.name = cleanName(m.name); return pushState(); }
   if (m.t === 'signup' || m.t === 'login') {
     if (ws.role !== 'p') return;
@@ -300,7 +302,7 @@ function ownPage(req) {
 }
 function outState() { return { t: 'out', st: out.st, msg: out.msg, link: outLink(), n: [...clients].filter((c) => c.out && (c.role === 'p' || c.role === 'g')).length }; }
 function pushOut() { const m = outState(), s = JSON.stringify(m); if (s === out.last) return; out.last = s; for (const c of clients) if (big(c)) send(c, m); }
-function outSay(st, msg, url) { if (st !== out.st) outLog({ off: '껐어요', starting: '켜는 중…', on: '켜졌어요', error: msg }[st]); out.st = st; out.msg = msg || ''; out.url = url || ''; pushOut(); }
+function outSay(st, msg, url) { if (st !== out.st) outLog({ off: '껐어요', starting: '켜는 중…', on: '켜졌어요', error: msg }[st]); out.st = st; out.msg = msg || ''; out.url = url || ''; pushOut(); talkDoor(); }
 function closeOut() { out.turn++; const { gate, tunnel, awake } = out; out.gate = out.tunnel = out.awake = null; if (awake) awake.kill(); try { if (tunnel) tunnel.stop(); } catch (e) { outLog(e.message); } try { if (gate) gate.close(); } catch (e) { outLog(e.message); } }
 async function setOut(on) {
   if (!on) { if (out.st === 'off') return; closeOut(); return outSay('off'); }
@@ -313,6 +315,43 @@ async function setOut(on) {
     out.tunnel = TUNNEL.start({ port: g.port, dir: path.join(DATA_DIR, 'bin'), log: outLog, say: (st, msg, url) => { if (my !== out.turn) return; if (st === 'error') closeOut(); outSay(st, msg, url); } });
   } catch (e) { outLog(e.message); if (my === out.turn) { closeOut(); outSay('error', '켜지 못했어요. 다시 눌러 주세요'); } }
 }
+
+// ---------- 음성 대화 (꺼져 있는 게 기본) ----------
+// 큰 화면의 버튼으로 켜면 폰마다 마이크 버튼이 생김. 소리를 나눠 주는 일은 link/voice.js, 폰 쪽은 public/voice.js.
+// 폰 브라우저는 https 주소에서만 마이크를 켜 줌 → '밖에서 들어오기'의 주소(https)를 같이 켜고, 같은 와이파이의 폰은 마이크를 켤 때 그 주소로 옮겨 감 (소리와 게임 소식은 그래도 폰과 이 컴퓨터가 곧장 주고받음)
+const talk = { on: false, up: false, msg: '', wait: 0, passes: new Map() }; // on: 켜 두기로 함 · up: 폰에 보여 줘도 됨(https 주소가 한 번 열림) · passes: 옮겨 가는 폰에 준 한 번짜리 표 → 쓸 수 있는 때까지
+function talkState(ws) {
+  const list = talk.up && voice ? voice.list() : [], m = { t: 'v', do: 'state', on: talk.up, door: out.st === 'on', n: list.filter((p) => p.up && p.mic).length };
+  if (big(ws)) return Object.assign(m, { st: talk.up ? 'on' : talk.on ? 'starting' : talk.msg ? 'error' : 'off', msg: talk.msg || (talk.on && !talk.up ? out.msg : ''), list });
+  if (ws.voice) { m.list = list.map((p) => ({ id: p.id, name: p.name, mic: p.mic && p.up, ear: p.ear && p.up, room: p.room })); m.near = voice.near(ws); }
+  return m;
+}
+function sendTalk(ws) { const m = talkState(ws), s = JSON.stringify(m); if (s === ws.talkSent) return; ws.talkSent = s; send(ws, m); }
+function pushTalk() { if (!talk.wait) talk.wait = setTimeout(() => { talk.wait = 0; for (const c of clients) if (c.role) sendTalk(c); pushState(); }, 80); }
+function setTalk(on) {
+  if (on === talk.on) return;
+  if (on && !(voice && LINK.ok)) { talk.msg = '필요한 부품이 없어요. 인터넷에 연결하고 허브를 다시 켜 주세요'; return pushTalk(); }
+  talk.on = on; talk.msg = ''; console.log('  [음성 대화] ' + (on ? '켜는 중…' : '껐어요'));
+  if (on && out.st !== 'on') setOut(true); if (!on) { talk.up = false; voice.close(); }
+  talkDoor(); pushTalk();
+}
+function talkDoor() { // https 주소가 켜지고 꺼질 때마다
+  if (!talk.on) return; if (out.st === 'on' && !talk.up) { talk.up = true; console.log('  [음성 대화] 켜졌어요'); }
+  if (out.st === 'off' || out.st === 'error') { const why = out.msg; setTalk(false); talk.msg = why; }
+  pushTalk();
+}
+function onVoice(ws, m) {
+  if (m.do === 'power') return big(ws) && setTalk(!!m.on);
+  if (m.do === 'view') { ws.talkView = !!m.on && big(ws); return sendTalk(ws); }
+  if (!talk.up || !voice || !ws.own || (ws.role !== 'p' && ws.role !== 'g')) return; // (own: 폰에 열린 다른 사이트가 몰래 들어와 듣거나 바깥 주소를 알아내지 못하게)
+  if (m.do === 'door') { // 같은 와이파이의 폰이 https 주소로 옮겨 가려고 물음. 표: 옮겨 온 폰만 묻지 않고 마이크를 켬 (누가 만든 링크를 눌렀다고 마이크가 켜지지 않게)
+    const t = Date.now(), link = outLink(), pass = link ? crypto.randomBytes(9).toString('hex') : ''; for (const [k, end] of talk.passes) if (end < t) talk.passes.delete(k); if (pass && talk.passes.size < 200) talk.passes.set(pass, t + 120000);
+    return send(ws, { t: 'v', do: 'door', link, pass });
+  }
+  if (m.do === 'pass') { const end = talk.passes.get(m.pass); talk.passes.delete(m.pass); return send(ws, { t: 'v', do: 'pass', ok: end > Date.now() }); }
+  voice.take(ws, m);
+}
+setInterval(() => { if (talk.up) for (const c of clients) if (c.talkView) sendTalk(c); }, 300).unref(); // (큰 화면에서 누가 말하는지 보고 있을 때만)
 
 // ---------- 빠른 길 부품 ----------
 // 게임들이 쓰는 link/server.js의 부품(node-datachannel). 허브만 새로 받고 설치를 안 했으면 여기서 설치 (인터넷이 없거나 안 되면 웹소켓으로 그대로 함)
@@ -330,7 +369,7 @@ function ensureLink() {
 let shuttingDown = false;
 function shutdown() {
   if (shuttingDown) return; shuttingDown = true;
-  setOut(false); for (const g of GAMES) if (g.child) try { g.child.kill(); } catch { /* 무시 */ }
+  setTalk(false); setOut(false); for (const g of GAMES) if (g.child) try { g.child.kill(); } catch { /* 무시 */ }
   saveAccounts(true);
   setTimeout(() => process.exit(0), 300);
 }
@@ -342,6 +381,8 @@ process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown); process.on('SIG
   for (const g of GAMES) { if (!g.dir) continue; g.port = await pickPort(port + 1, taken); taken.push(g.port); }
   const imported = importKart();
   await ensureLink();
+  LINK = require('./link/server.js'); LINK.usePort(port);
+  try { voice = require('./link/voice.js').create({ link: LINK, send, info: (ws) => ({ name: ws.name || '손님', out: !!ws.out, host: ws.host }), changed: pushTalk }); } catch (e) { console.log('  ! 음성 대화를 쓸 수 없어요: ' + e.message); }
   server.listen(port, '0.0.0.0', () => {
     const hostUrl = `http://localhost:${port}/host`;
     console.log('');
@@ -352,7 +393,7 @@ process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown); process.on('SIG
     if (!lanAddresses().length) console.log('  ! 와이파이 주소를 찾지 못했어요. 와이파이에 연결돼 있는지 확인해 주세요.');
     for (const g of GAMES) console.log(`  ${g.name.padEnd(8)}: ${g.dir ? g.dir + ' (포트 ' + g.port + ')' : '폴더를 못 찾았어요 — 허브 폴더 옆에 두세요'}`);
     console.log(`  계정 ${Object.keys(accounts).length}개${imported ? ` (카트 파티에서 ${imported}개 가져옴)` : ''} · ${ACC_FILE}`);
-    const link = require('./link/server.js'); console.log('  끊김 줄이기           : ' + (link.ok ? '켜짐' : '꺼짐 (' + link.why + ')'));
+    console.log('  끊김 줄이기           : ' + (LINK.ok ? '켜짐' : '꺼짐 (' + LINK.why + ')'));
     console.log('  끄려면 Ctrl + C (게임들도 같이 꺼져요)');
     console.log('');
     for (const g of GAMES) startGame(g);
