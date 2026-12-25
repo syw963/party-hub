@@ -17,9 +17,10 @@
     ls.set('hub_token', q.get('hub') || '');
     if (q.get('name')) ls.set('hub_name', q.get('name'));
     if (OUT && q.get('voice')) { // 음성 대화를 하려고 같은 와이파이의 주소(http)에서 옮겨 온 폰: 하던 게임의 내 열쇠 · 설정을 그대로 이어 씀 (voice.js의 fly)
-      try { sessionStorage.setItem('party_voice', JSON.stringify({ how: q.get('voice') === 'room' ? 'room' : 'away', mic: true, ear: true })); } catch (e) { /* 저장을 막아 둔 브라우저 */ }
+      try { sessionStorage.setItem('party_voice', JSON.stringify({ how: q.get('voice') === 'room' ? 'room' : 'away', mic: true, ear: true, pass: q.get('pass') || '' })); if (/^http:\/\/(10|192\.168|172\.(1[6-9]|2\d|3[01]))\.[\d.]+(:\d+)?$/.test(q.get('from') || '')) sessionStorage.setItem('party_from', q.get('from')); } catch (e) { /* 저장을 막아 둔 브라우저 */ }
       try { var kept = JSON.parse(q.get('keep') || '{}'); Object.keys(kept).forEach(function (k) { if (!/^hub_/.test(k)) ls.set(k, String(kept[k])); }); } catch (e) { /* 깨진 것 */ }
     }
+    if (!OUT) try { if (q.has('talk')) { var tv = JSON.parse(q.get('talk') || 'null'); if (tv) sessionStorage.setItem('party_voice', JSON.stringify({ how: tv.how === 'room' ? 'room' : 'away', mic: false, ear: tv.ear !== false })); else sessionStorage.removeItem('party_voice'); } } catch (e) { /* 저장을 막아 둔 브라우저 */ }
     try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* 무시 */ }
   }
   var base = location.protocol + '//' + location.hostname + ':' + C.port + '/';
@@ -28,13 +29,14 @@
     var A = window[k]; if (!A) return; window.PARTY_ACS = window.PARTY_ACS || [];
     try { window[k] = new Proxy(A, { construct: function (T, a) { var c = new (Function.prototype.bind.apply(T, [null].concat(Array.prototype.slice.call(a))))(); window.PARTY_ACS.push(c); return c; } }); } catch (e) { /* 그냥 둠 */ }
   });
+  function listen() { try { return OUT ? '' : '&talk=' + encodeURIComponent(sessionStorage.getItem('party_voice') || ''); } catch (e) { return ''; } } // 듣기만 하는 폰: 같은 와이파이에서는 게임마다 주소가 달라서, 들고 가야 이어짐
   var H = window.HUB = {
     game: C.game, port: C.port, host: isHost, out: OUT, url: OUT ? location.origin + '/~go/hub' : base,
     token: ls.get('hub_token'), name: ls.get('hub_name'),
     setName: function (n) { n = String(n || '').trim(); if (!n) return; H.name = n; ls.set('hub_name', n); sendHub({ t: 'name', name: n }); },
     go: function (game, port) { // 다른 게임으로 (로그인 표와 닉네임을 주소 뒤에 실어서)
       var to = OUT ? location.origin + '/~go/' + game : location.protocol + '//' + location.hostname + ':' + port + '/';
-      location.href = isHost ? to + 'host' : to + '#hub=' + encodeURIComponent(H.token) + '&name=' + encodeURIComponent(H.name);
+      location.href = isHost ? to + 'host' : to + '#hub=' + encodeURIComponent(H.token) + '&name=' + encodeURIComponent(H.name) + listen();
     },
     home: function () { sendHub({ t: 'home' }); setTimeout(function () { location.href = base + 'host'; }, 120); }
   };
@@ -196,11 +198,13 @@
   }
   function sayLost() { // 밖에서 온 폰: 바깥 주소가 바뀌었으면 아무리 기다려도 안 이어짐 → 알려 줌
     lost = el('div', 'position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:99999;width:max-content;max-width:calc(100vw - 32px);box-sizing:border-box;padding:12px 16px;border-radius:14px;background:rgba(20,21,28,.96);color:#fff;font:700 15px/1.45 system-ui,sans-serif;text-align:center;pointer-events:none', '계속 안 이어지면 새 QR이나 새 링크로 다시 들어와 주세요'); document.body.appendChild(lost);
+    var from = ''; try { from = sessionStorage.getItem('party_from') || ''; } catch (e) { /* 저장을 막아 둔 브라우저 */ } if (!from) return; // 음성 대화를 하려고 같은 와이파이에서 옮겨 왔던 폰: 원래 주소로 (거기 남아 있는 열쇠로 같은 사람이 됨)
+    lost.textContent = '바깥 주소가 끊겼어요'; var b = el('button', 'display:block;margin:8px auto 0;padding:10px 16px;border:0;border-radius:10px;background:#ff3d8b;color:#fff;font:700 15px/1 system-ui,sans-serif;pointer-events:auto', '와이파이로 돌아가기'); b.type = 'button'; b.onclick = function () { location.href = from; }; ['touchstart', 'touchend', 'pointerdown', 'pointerup', 'click'].forEach(function (k) { b.addEventListener(k, function (ev) { ev.stopPropagation(); }, { passive: true }); }); lost.appendChild(b);
   }
   // 음성 대화(폰): 큰 화면에서 켰을 때만 voice.js를 불러옴
   var V = null, vq = [];
   function toVoice(m) {
-    if (V) return V.take(m); if (!vq.length && !(m.do === 'state' && m.on)) return;
+    if (V) return V.take(m); if (!vq.length && !(m.do === 'state' && m.on)) { if (m.do === 'state') try { sessionStorage.removeItem('party_voice'); } catch (e) { /* 저장을 막아 둔 브라우저 */ } return; } // (꺼졌으면, 나중에 다시 켰을 때 저절로 마이크가 켜지지 않게)
     if (vq.push(m) > 1) return; var s = document.createElement('script'); s.src = OUT ? '/~hub/voice.js' : base + 'voice.js';
     s.onload = function () { if (!window.PartyVoice) return; V = window.PartyVoice({ send: sendHub, out: OUT, game: C.game, stun: C.stun, token: function () { return H.token; }, name: function () { return H.name; } }); vq.splice(0).forEach(V.take); };
     s.onerror = function () { s.remove(); setTimeout(function () { var l = vq[vq.length - 1]; vq = []; toVoice(l); }, 3000); }; (document.head || document.documentElement).appendChild(s);

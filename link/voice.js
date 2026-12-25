@@ -61,8 +61,8 @@ function create({ link, send, info, changed = () => {} }) {
   function person(ws, k) {
     let P = all.get(k);
     if (!P) {
-      if (all.size >= MAX) return null;
-      P = { k, id: nextId++, ws: null, name: '', out: false, room: false, mic: false, ear: true, meet: null, up: false, tracks: [], pt: 111, level: 0, slots: [], knocks: { n: 0, at: 0 }, noise: 90, voice: -1e9, loud: 127, seq: -1, pre: [], got: 0, gotAt: 0, lostAt: 0 };
+      if (all.size >= MAX) { const old = [...all.values()].filter((x) => !x.ws).sort((a, b) => a.lostAt - b.lostAt)[0]; if (!old) return null; out(old); } // (끊긴 채 남아 있던 자리부터 비움)
+      P = { k, id: nextId++, ws: null, name: '', out: false, room: false, mic: false, ear: true, meet: null, up: false, tracks: [], pt: 111, level: 0, slots: [], noise: 55, voice: -1e9, loud: 127, seq: -1, pre: [], got: 0, gotAt: 0, lostAt: 0 };
       all.set(k, P); if (!timer) { timer = setInterval(tidy, 1000); timer.unref(); }
     }
     if (P.ws && P.ws !== ws) P.ws.voice = null; P.ws = ws; P.lostAt = 0; ws.voice = P; return P;
@@ -71,9 +71,9 @@ function create({ link, send, info, changed = () => {} }) {
     if (m.do === 'in') { // 들어오기: k 이 화면의 열쇠(끊겼다 다시 이어도 같은 사람으로) · room 큰 화면과 같은 방인지 · mic · ear
       if (typeof m.k !== 'string' || !/^[\w-]{8,40}$/.test(m.k)) return; if (ws.voice && ws.voice.k !== m.k) out(ws.voice);
       const P = person(ws, m.k); if (!P) return send(ws, { t: 'v', do: 'full' });
-      set(P, m); say(P, { do: 'in', id: P.id, up: !!P.meet, slots: P.slots.map((s) => (s.who ? s.who.id : 0)) }); return changed();
+      set(P, m); say(P, { do: 'in', id: P.id, up: !!P.meet, slots: ids(P) }); return changed();
     }
-    const P = ws.voice; if (!P) return;
+    const P = ws.voice; if (!P) { if (m.do === 'offer' || m.do === 'set') send(ws, { t: 'v', do: 'lost' }); return; } // (오래 끊겨 있어서 내보낸 폰: 다시 들어오라고 함)
     if (m.do === 'set') { set(P, m); return changed(); }
     if (m.do === 'out') { out(P); return changed(); }
     if (m.do === 'offer' && typeof m.sdp === 'string' && m.sdp.length < MAX_SDP) { try { dial(P, m); } catch { hang(P); say(P, { do: 'fail', id: m.id }); } return; }
@@ -86,10 +86,11 @@ function create({ link, send, info, changed = () => {} }) {
   }
   function dial(P, m) {
     const L = read(m.sdp), i = info(P.ws); if (!L || !link.ok || !(i.host || i.out)) return say(P, { do: 'fail', id: m.id });
+    const t = now(), ws = P.ws, K = ws.voiceTry || (ws.voiceTry = { n: 0, at: 0, last: -1e9 }); if (t - K.last < 300) return say(P, { do: 'fail', id: m.id }); K.last = t; // (K: 두드린 횟수. 열쇠를 바꿔 가며 해도 이어서 셈)
     hang(P); P.pt = L[0].pt; P.level = L[0].level; P.seq = -1; P.pre.length = 0;
     const ssrc = []; while (ssrc.length < L.length - 1) { const n = 1 + Math.floor(Math.random() * 0x7ffffffe); if (!ssrc.includes(n)) ssrc.push(n); }
     P.slots = ssrc.map((n, k) => ({ ssrc: n, pt: L[k + 1].pt, mid: L[k + 1].mid, track: null, who: null, at: -1e9, seq: Math.floor(Math.random() * 30000), ts: Math.floor(Math.random() * 1e9), dSeq: 0, dTs: 0, wall: 0 }));
-    const M = P.meet = link.meet({ out: i.out, host: i.host, sdp: m.sdp, knocks: P.knocks, say: (a) => say(P, a.sdp ? { do: 'answer', id: m.id, sdp: a.sdp } : { do: 'cand', id: m.id, c: a.cand }), fix: (s) => write(s, L, ssrc) });
+    const M = P.meet = link.meet({ out: i.out, host: i.host, sdp: m.sdp, knocks: K, say: (a) => say(P, a.sdp ? { do: 'answer', id: m.id, sdp: a.sdp } : { do: 'cand', id: m.id, c: a.cand }), fix: (s) => write(s, L, ssrc) });
     M.pc.onTrack((t) => { // (붙잡아 두지 않으면 부품이 치워 버림)
       if (P.meet !== M) return; P.tracks.push(t); t.onError(() => {}); const s = P.slots.find((x) => x.mid === t.mid());
       if (s) { s.track = t; t.onMessage(() => {}); } else t.onMessage((b) => { if (P.meet === M) try { sound(P, b); } catch { /* 이상한 묶음 하나는 버림 */ } });
@@ -101,7 +102,8 @@ function create({ link, send, info, changed = () => {} }) {
     const M = P.meet; P.meet = null; P.up = false; P.voice = -1e9; P.tracks = []; P.slots = []; for (const A of all.values()) for (const s of A.slots) if (s.who === P) free(A, s); if (lead === P) lead = null; if (M) M.close();
   }
   function out(P) { hang(P); all.delete(P.k); if (P.ws) P.ws.voice = null; P.ws = null; if (!all.size) { clearInterval(timer); timer = 0; } }
-  function free(A, s) { s.who = null; s.at = -1e9; say(A, { do: 'slot', slots: A.slots.map((x) => (x.who ? x.who.id : 0)) }); }
+  function free(A, s) { s.who = null; s.at = -1e9; say(A, { do: 'slot', slots: ids(A) }); }
+  const ids = (A) => A.slots.map((x) => (x.who ? x.who.id : 0)); // 칸마다 누구 목소리인지
   const hears = (from, to) => from !== to && from.mic && to.ear && !(from.room && to.room);
 
   // ---------- 소리 묶음 하나가 왔을 때 ----------
@@ -111,12 +113,12 @@ function create({ link, send, info, changed = () => {} }) {
     const r = open(b, P.level); if (!r || r.pt !== P.pt) return;
     const step = P.seq < 0 ? 1 : ((r.seq - P.seq + 0x8000) & 0xffff) - 0x8000; if (step <= 0 && step > -50) { if (talking(P, t)) spread(P, b, r, t); return; } P.seq = r.seq; // (뒤늦게 온 것: 크기는 안 봄)
     const db = r.db < 0 ? 40 : r.db; // (크기를 안 적어 주는 폰은 늘 말하는 것으로 봄)
-    P.noise += db > P.noise ? (db - P.noise) * 0.15 : -0.02; if (P.noise < 38) P.noise = 38; // 평소 잡음: 조용해지면 금방, 시끄러워지면 천천히 따라감
+    P.noise += db > P.noise ? (db - P.noise) * 0.15 : -0.02; P.noise = Math.min(OPEN_DB + ABOVE, Math.max(38, P.noise)); // 평소 잡음: 조용해지면 금방, 시끄러워지면 천천히 따라감
     P.loud = db < P.loud ? db : P.loud + (db - P.loud) * 0.2;
     const was = talking(P, t), need = P.room && t - awayAt < 250 ? DUCK_DB : OPEN_DB;
     if (db <= need && (r.db < 0 || db <= P.noise - ABOVE)) { P.voice = t; if (!P.room) awayAt = t; }
     if (!talking(P, t)) { P.pre.push({ b: Buffer.from(b), r }); if (P.pre.length > PRE) P.pre.shift(); return; }
-    if (P.room && P !== lead) { if (!lead || !talking(lead, t) || t - lead.voice > LEAD_MS || P.loud < lead.loud - LEAD_DB) lead = P; }
+    if (P.room && P !== lead && P.voice === t) { if (!lead || !talking(lead, t) || t - lead.voice > LEAD_MS || P.loud < lead.loud - LEAD_DB) lead = P; }
     if (!was) { for (const A of all.values()) for (const s of A.slots) if (s.who === P) s.fresh = true; for (const x of P.pre) spread(P, x.b, x.r, t); P.pre.length = 0; }
     spread(P, b, r, t);
   }
@@ -124,9 +126,10 @@ function create({ link, send, info, changed = () => {} }) {
   // 한 사람에게: 목소리마다 칸 하나를 잡아 두고, 번호와 시각이 이어지게 겉봉을 고쳐 보냄 (칸의 주인이 바뀌어도 폰에게는 끊김 없는 한 줄기)
   function pass(P, A, b, r, t) {
     let s = A.slots.find((x) => x.who === P);
+    if (!s && P.room && (s = A.slots.find((x) => x.track && x.who && x.who.room))) { s.who = P; s.fresh = true; say(A, { do: 'slot', slots: ids(A) }); } // (방 안의 소리는 늘 하나만 오니, 대표 마이크가 바뀌어도 같은 칸을 이어 씀)
     if (!s) {
       for (const x of A.slots) if (x.track && (!x.who || t - x.at > HANG_MS) && (!s || x.at < s.at)) s = x; if (!s) return; // (세 사람이 이미 말하는 중)
-      const other = s.who !== P; s.who = P; s.fresh = true; if (other) say(A, { do: 'slot', slots: A.slots.map((x) => (x.who ? x.who.id : 0)) });
+      const other = s.who !== P; s.who = P; s.fresh = true; if (other) say(A, { do: 'slot', slots: ids(A) });
     }
     if (s.fresh) { // 새로 말을 시작함: 번호는 바로 이어지고, 시각은 그동안 흐른 만큼
       s.fresh = false; s.dSeq = (s.seq + 1 - r.seq) & 0xffff; s.dTs = (s.ts + Math.max(PTIME, Math.min(60000, t - s.wall)) * 48 - r.ts) >>> 0; s.first = true;

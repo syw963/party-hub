@@ -192,10 +192,10 @@ const server = http.createServer((req, res) => {
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16 * 1024 }); // (음성 대화를 잇는 글이 4000자쯤)
 wss.on('error', () => {});
 wss.on('connection', (ws, req) => {
-  ws.local = isLocal(req.socket); ws.out = req.socket.partyOut || ''; ws.mine = ws.local && ownPage(req); ws.role = null; ws.acct = null; ws.name = ''; ws.voice = null; ws.host = LINK.myIp(req); ws.isAlive = true;
+  ws.local = isLocal(req.socket); ws.out = req.socket.partyOut || ''; ws.own = !!ws.out || ownPage(req); ws.mine = ws.local && ws.own; ws.role = null; ws.acct = null; ws.name = ''; ws.voice = null; ws.host = LINK.myIp(req); ws.isAlive = true;
   clients.add(ws); ws.on('error', () => {}); // (이상한 소식을 보낸 폰 하나 때문에 허브가 꺼지지 않게)
   ws.on('pong', () => { ws.isAlive = true; if (ws.out) send(ws, { t: 'beat' }); }); // (beat: 밖에서 온 폰이 죽은 연결을 알아채게)
-  ws.on('message', (data) => { let m; try { m = JSON.parse(String(data)); } catch { return; } if (m && typeof m === 'object') onMessage(ws, m); });
+  ws.on('message', (data) => { let m; try { m = JSON.parse(String(data)); } catch { return; } if (m && typeof m === 'object') try { onMessage(ws, m); } catch (e) { console.log('  ! 이상한 소식을 버렸어요: ' + e.message); } });
   ws.on('close', () => { clients.delete(ws); if (voice) voice.gone(ws); pushState(); });
 });
 const cleanName = (s) => String(s == null ? '' : s).replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 12);
@@ -207,7 +207,7 @@ function onMessage(ws, m) {
     ws.role = role; ws.game = typeof m.game === 'string' ? m.game : null; ws.name = cleanName(m.name);
     ws.acct = byToken(m.token);
     if (role === 'p') reply(ws, ws.acct ? { ok: true, id: ws.acct } : { ok: false, quiet: true, code: m.token ? 'expired' : 'none' });
-    send(ws, state()); if (big(ws)) send(ws, outState()); if (talk.on || big(ws)) send(ws, talkState(ws));
+    send(ws, state()); if (big(ws)) send(ws, outState()); send(ws, talkState(ws)); // (꺼져 있어도 알려 줌: 폰이 잠든 사이에 껐으면, 깨어난 폰이 마이크를 놓게)
     // 게임 화면에 있는데 메인 화면이 다른 게임을 골라 둔 상태면 바로 그쪽으로 보냄
     if ((role === 'g' || role === 'gh') && current && current !== ws.game) sendGo(ws);
     return pushState();
@@ -319,7 +319,7 @@ async function setOut(on) {
 // ---------- 음성 대화 (꺼져 있는 게 기본) ----------
 // 큰 화면의 버튼으로 켜면 폰마다 마이크 버튼이 생김. 소리를 나눠 주는 일은 link/voice.js, 폰 쪽은 public/voice.js.
 // 폰 브라우저는 https 주소에서만 마이크를 켜 줌 → '밖에서 들어오기'의 주소(https)를 같이 켜고, 같은 와이파이의 폰은 마이크를 켤 때 그 주소로 옮겨 감 (소리와 게임 소식은 그래도 폰과 이 컴퓨터가 곧장 주고받음)
-const talk = { on: false, up: false, msg: '', wait: 0 }; // on: 켜 두기로 함 · up: 폰에 보여 줘도 됨(https 주소가 한 번 열림)
+const talk = { on: false, up: false, msg: '', wait: 0, passes: new Map() }; // on: 켜 두기로 함 · up: 폰에 보여 줘도 됨(https 주소가 한 번 열림) · passes: 옮겨 가는 폰에 준 한 번짜리 표 → 쓸 수 있는 때까지
 function talkState(ws) {
   const list = talk.up && voice ? voice.list() : [], m = { t: 'v', do: 'state', on: talk.up, door: out.st === 'on', n: list.filter((p) => p.up && p.mic).length };
   if (big(ws)) return Object.assign(m, { st: talk.up ? 'on' : talk.on ? 'starting' : talk.msg ? 'error' : 'off', msg: talk.msg || (talk.on && !talk.up ? out.msg : ''), list });
@@ -343,8 +343,12 @@ function talkDoor() { // https 주소가 켜지고 꺼질 때마다
 function onVoice(ws, m) {
   if (m.do === 'power') return big(ws) && setTalk(!!m.on);
   if (m.do === 'view') { ws.talkView = !!m.on && big(ws); return sendTalk(ws); }
-  if (!talk.up || !voice || (ws.role !== 'p' && ws.role !== 'g')) return;
-  if (m.do === 'door') return send(ws, { t: 'v', do: 'door', link: outLink() }); // (같은 와이파이의 폰이 https 주소로 옮겨 가려고 물음)
+  if (!talk.up || !voice || !ws.own || (ws.role !== 'p' && ws.role !== 'g')) return; // (own: 폰에 열린 다른 사이트가 몰래 들어와 듣거나 바깥 주소를 알아내지 못하게)
+  if (m.do === 'door') { // 같은 와이파이의 폰이 https 주소로 옮겨 가려고 물음. 표: 옮겨 온 폰만 묻지 않고 마이크를 켬 (누가 만든 링크를 눌렀다고 마이크가 켜지지 않게)
+    const t = Date.now(), link = outLink(), pass = link ? crypto.randomBytes(9).toString('hex') : ''; for (const [k, end] of talk.passes) if (end < t) talk.passes.delete(k); if (pass && talk.passes.size < 200) talk.passes.set(pass, t + 120000);
+    return send(ws, { t: 'v', do: 'door', link, pass });
+  }
+  if (m.do === 'pass') { const end = talk.passes.get(m.pass); talk.passes.delete(m.pass); return send(ws, { t: 'v', do: 'pass', ok: end > Date.now() }); }
   voice.take(ws, m);
 }
 setInterval(() => { if (talk.up) for (const c of clients) if (c.talkView) sendTalk(c); }, 300).unref(); // (큰 화면에서 누가 말하는지 보고 있을 때만)
