@@ -47,9 +47,11 @@
       return asking;
     }
     function quietCheck() { if (track && track.muted && !document.hidden) lost(); }
-    function lost() { if (me && me.mic) { me.mic = false; restAt = now(); keepMe(); tell(); say('마이크가 꺼졌어요. 버튼을 누르면 다시 켜져요'); } }
+    function lost() { if (me && me.mic) { me.mic = false; if (track) track.enabled = false; restAt = now(); keepMe(); tell(); say('마이크가 꺼졌어요. 버튼을 누르면 다시 켜져요'); } }
     function closeMic() { if (track) { track.onended = track.onmute = null; track.stop(); track = null; if (tx) tx.sender.replaceTrack(null).catch(function () {}); if (IOS) setTimeout(wake, 300); } if (!asking) session(false); restAt = 0; }
-    function inapp() { return '이 앱 안에서는 마이크를 못 써요. ' + (IOS ? '사파리' : '크롬') + '로 열어 주세요'; }
+    var BY = IOS ? '사파리로' : '크롬으로';
+    function inapp() { return '이 앱 안에서는 마이크를 못 써요. ' + BY + ' 열어 주세요'; }
+    function noMic() { return INAPP ? inapp() : '이 브라우저는 마이크를 못 써요. ' + BY + ' 열어 주세요'; }
     function why(e) {
       var n = e && e.name; if (n === 'NotAllowedError' || n === 'SecurityError') return INAPP ? inapp() : IOS ? '마이크가 막혀 있어요. 주소창 왼쪽 버튼을 누르고 마이크를 허용한 뒤 다시 눌러 주세요' : '마이크가 막혀 있어요. 주소창 왼쪽 자물쇠를 누르고 마이크를 허용해 주세요';
       if (n === 'NotFoundError') return '이 기기에서 마이크를 찾지 못했어요'; if (n === 'NotReadableError' || n === 'AbortError') return '다른 앱이 마이크를 쓰고 있어요. 그 앱을 닫고 다시 눌러 주세요';
@@ -93,7 +95,7 @@
     function rejoin() { if (me) { again = true; enter(); } } // 허브에 다시 알림 (그사이 허브와 새로 이어졌거나, 허브가 나를 잊었을 수 있음)
     function join(how, mic) { // how: 'room' 큰 화면과 같은 방 · 'away' 다른 곳
       if (busy) return; msg = ''; lastHow = how;
-      if (mic && !GUM) { if (!o.out && !window.isSecureContext) return hop(how); msg = INAPP ? inapp() : '이 브라우저는 마이크를 못 써요. ' + (IOS ? '사파리' : '크롬') + '로 열어 주세요'; return draw(); }
+      if (mic && !GUM) { if (!o.out && !window.isSecureContext) return hop(how); msg = noMic(); return draw(); }
       if (!RTC) { msg = '이 브라우저에서는 음성 대화를 못 써요'; return draw(); }
       me = { how: how, mic: mic, ear: true }; keepMe(); tries = 0;
       if (!mic) { enter(); dial(); return draw(); }
@@ -102,7 +104,7 @@
     }
     function leave(quiet) { if (me && !quiet) o.send({ t: 'v', do: 'out' }); me = null; keepMe(); turn++; drop(); closeMic(); slots = []; outs.forEach(function (a) { a.srcObject = null; }); draw(); }
     function mute(on) {
-      if (!me) return; if (!on && !GUM) { if (!o.out && !window.isSecureContext) hop(me.how); return; }
+      if (!me) return; msg = ''; if (!on && !GUM) { if (!o.out && !window.isSecureContext) return hop(me.how); msg = noMic(); return draw(); }
       if (on) { me.mic = false; if (track) track.enabled = false; restAt = now(); keepMe(); tell(); return say('마이크를 껐어요', true); }
       me.mic = true; keepMe(); restAt = 0; if (track && track.muted) closeMic(); if (track && track.readyState === 'live') { track.enabled = true; tell(); return say('마이크를 켰어요', true); }
       busy = '마이크를 켜고 있어요'; draw(); openMic().then(function (t) { busy = ''; if (t && me) { rejoin(); say('마이크를 켰어요', true); } }, function (e) { busy = ''; msg = why(e); if (me) { me.mic = false; keepMe(); rejoin(); } panel(true); });
@@ -123,7 +125,8 @@
     // ---------- 0.3초마다: 누가 말하는지 · 길이 살아 있는지 ----------
     var talk = {}, mine = 0, beatN = 0, hidAt = 0;
     setInterval(function () {
-      if (!me) return; var t = now(); beatN++;
+      if (++beatN % 3 === 0 && host.parentNode) place(); // (게임이 시작되며 화면을 눕히면 버튼도 따라 눕힘)
+      if (!me) return; var t = now();
       if (!pc) { if (t > waitAt && !busy && !(o.idle && o.idle())) dial(); }
       else if (!up && t - dialAt > (o.out ? 15000 : 8000)) redial();
       else if (up && badAt && t - badAt > 4000) redial();
@@ -132,10 +135,9 @@
       outs.forEach(function (a, i) { if (!a.recv || !slots[i]) return; var s = null; try { s = a.recv.getSynchronizationSources()[0]; } catch (e) { /* 옛 브라우저 */ } if (!s) return; if (s.rtpTimestamp !== a.last) { a.last = s.rtpTimestamp; a.lastAt = t; } if (t - (a.lastAt || -1e9) < 450) talk[slots[i]] = 1; });
       if (tx && track && me.mic && up) tx.sender.getStats().then(function (r) { r.forEach(function (x) { if (x.type === 'media-source' && x.audioLevel != null) { var v = x.audioLevel > 0.015; if (v) mine = now(); ui.mic.classList.toggle('say', now() - mine < 500); } }); }).catch(function () {}); else ui.mic.classList.remove('say');
       if (JSON.stringify(talk) !== was) { who(); if (ui.panel.classList.contains('on')) people(); }
-      if (beatN % 3 === 0) place();
     }, 300);
     document.addEventListener('visibilitychange', function () { // 다른 앱으로 가 있거나 화면을 끄면 내 소리는 안 보냄
-      if (!me) return; if (track) track.enabled = me.mic && !document.hidden; hidAt = document.hidden ? now() : 0; if (!document.hidden) { if (me.mic && !busy && (!track || track.readyState !== 'live')) mute(false); setTimeout(quietCheck, 1500); outs.forEach(function (a) { if (a.srcObject && a.paused) go(a); }); if (badAt) redial(); } tell();
+      hidAt = document.hidden ? now() : 0; if (!me) return; if (track) track.enabled = me.mic && !document.hidden; if (!document.hidden) { if (me.mic && !busy && (!track || track.readyState !== 'live')) mute(false); setTimeout(quietCheck, 1500); outs.forEach(function (a) { if (a.srcObject && a.paused) go(a); }); if (badAt) redial(); } tell();
     });
     window.addEventListener('pagehide', function () { if (me) o.send({ t: 'v', do: 'out' }); });
     window.addEventListener('pageshow', function (e) { if (!e.persisted) return; hopHow = busy = ''; if (me) { drop(); waitAt = 0; enter(); } draw(); }); // (뒤로 가기로 돌아옴)
@@ -207,7 +209,7 @@
       if (!ui) return; ui.mic.className = !me ? '' : (me.mic ? 'live' : 'off') + (busy || !up ? ' wait' : ''); if (!ui.shade.classList.contains('on')) return;
       var P = ui.panel, top = P.scrollTop; P.textContent = ''; var h = el('div'); h.id = 'top'; h.appendChild(el('h3', '', '음성 대화')); h.appendChild(btn('x', '닫기', '', function () { panel(false); })); h.lastChild.disabled = false; P.appendChild(h);
       if (msg) P.appendChild(el('p', 'bad', msg)); if (busy) P.appendChild(el('p', 'wait', busy));
-      if (msg && KAKAO) P.appendChild(btn('main', (IOS ? '사파리' : '크롬') + '로 열기', '', function () { msg = ''; hop(me ? me.how : lastHow, true); }));
+      if (msg && KAKAO) P.appendChild(btn('main', BY + ' 열기', '', function () { msg = ''; hop(me ? me.how : lastHow, true); }));
       if (!me) {
         P.appendChild(el('p', '', quiet ? '듣기만 할게요. 지금 어디에 있어요?' : !GUM && !o.out && !window.isSecureContext ? '지금 어디에 있어요? 누르면 마이크를 쓸 수 있는 주소로 옮겨 가요. 하던 게임은 이어져요.' : '지금 어디에 있어요?'));
         P.appendChild(btn('main', '다른 곳에 있어요', quiet ? '모두의 목소리를 들어요' : '모두와 이야기해요', function () { join('away', !quiet); }));
