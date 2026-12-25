@@ -59,11 +59,11 @@ const myIp = (req) => { const a = String((req && req.socket && req.socket.localA
 //  - 폰에게 알려 줄 주소가 하나로 정해짐: 폰이 이 게임을 연 바로 그 주소. (맥에 연결이 여럿이어도, 폰이 자기 주소를 숨겨도 상관없음)
 // 폰의 주소마다 안쪽 소켓을 하나씩 두고 부품과 이어 줌. send(b, 포트, 주소) = 우리 문으로 내보내기
 function relay(send) {
-  const phones = new Map(); let inPort = 0, shut = false; // phones: 폰의 '주소:포트' → 안쪽 소켓
+  const phones = new Map(); let inPort = 0, shut = false, last = ''; // phones: 폰의 '주소:포트' → 안쪽 소켓 · last: 마지막으로 온 주소
   return {
-    to(port) { inPort = port; },
+    to(port) { inPort = port; }, at: () => last,
     take(b, r) {
-      if (!inPort || shut) return; const k = r.address + ':' + r.port; let s = phones.get(k);
+      if (!inPort || shut) return; last = r.address; const k = r.address + ':' + r.port; let s = phones.get(k);
       if (!s) { if (phones.size >= 8) return; s = dgram.createSocket('udp4'); phones.set(k, s); s.on('error', () => {}); s.on('message', (x) => {
         const go = () => { if (!shut) send(x, r.port, r.address); }; go();
         // 부품은 5초마다 딱 한 번 '아직 있니?'(STUN 물음)를 보내고 30초 동안 답이 없으면 길을 닫음. 자주 끊기는 곳에서는 그 한 번이 번번이 사라질 수 있어서 세 번 더 보내 줌
@@ -78,7 +78,7 @@ function door(host, ready) {
   const out = dgram.createSocket('udp4'); let shut = false; const R = relay((b, port, ip) => { if (!shut) out.send(b, port, ip, () => {}); });
   out.on('error', () => {}); out.on('message', R.take);
   out.bind(0, host, () => { if (!shut) ready(out.address().port); });
-  return { to: R.to, close() { if (shut) return; shut = true; R.close(); try { out.close(); } catch { /* 이미 닫힘 */ } } };
+  return { to: R.to, at: R.at, close() { if (shut) return; shut = true; R.close(); try { out.close(); } catch { /* 이미 닫힘 */ } } };
 }
 
 // ---------- 마당: 밖에서 온 폰들이 두드리는 UDP 문 하나 ----------
@@ -92,7 +92,7 @@ function stunAttr(b, want) { // STUN 글에서 한 칸 꺼내기
 }
 function stunMapped(b) { const a = stunAttr(b, 0x20); if (!a || a.length < 8 || a[1] !== 1) return null; return [4, 5, 6, 7].map((i) => a[i] ^ b[i]).join('.') + ':' + (a.readUInt16BE(2) ^ (COOKIE >>> 16)); }
 function stunAsk(type) { const b = Buffer.alloc(20); b.writeUInt16BE(type, 0); b.writeUInt32BE(COOKIE, 4); crypto.randomFillSync(b, 8, 12); return b; }
-let yard = null;
+let yard = null, yardPort = 0;
 function openYard() {
   if (yard) return yard;
   const sock = dgram.createSocket('udp4'), doors = new Map(), from = new Map(), asks = new Map(), pub = new Map(), subs = new Set(); let port = 0, map = null, shut = false, used = now(), last = '';
@@ -109,14 +109,14 @@ function openYard() {
     list, use() { used = now(); }, watch(f) { subs.add(f); return () => subs.delete(f); },
     door() { // 폰 하나의 자리
       const R = relay(send); let name = ''; const D = { seats: 0,
-        to: R.to, take: R.take, name(u) { name = u; doors.set(u, D); },
+        to: R.to, at: R.at, take: R.take, name(u) { name = u; doors.set(u, D); },
         punch(ip, p) { for (const ms of [0, 60, 150, 350, 700, 1200, 2000, 3500, 5500]) setTimeout(() => { if (!D.shut) send(stunAsk(0x11), p, ip); }, ms).unref(); }, // (0x11: 답이 필요 없는 인사)
         close() { if (D.shut) return; D.shut = true; if (doors.get(name) === D) doors.delete(name); for (const [k, d] of from) if (d === D) from.delete(k); R.close(); used = now(); },
       }; return D;
     },
     close() { shut = true; if (yard === Y) yard = null; clearInterval(timer); if (map) try { map.close(); } catch { /* 무시 */ } try { sock.close(); } catch { /* 이미 닫힘 */ } },
   };
-  let want = Number(process.env.PORT) || 0; // (게임과 같은 번호로: 켤 때마다 번호가 바뀌면, 문을 '계속'으로만 여는 공유기에 쓰지 않는 문이 쌓임. 누가 쓰고 있으면 아무 번호나)
+  let want = yardPort || Number(process.env.PORT) || 0; // (게임과 같은 번호로: 켤 때마다 번호가 바뀌면, 문을 '계속'으로만 여는 공유기에 쓰지 않는 문이 쌓임. 누가 쓰고 있으면 아무 번호나)
   sock.on('error', () => { if (port) return; if (!want) return Y.close(); want = 0; sock.bind(0, '0.0.0.0'); });
   sock.on('message', (b, r) => {
     const k = r.address + ':' + r.port; let d = from.get(k);
@@ -139,9 +139,10 @@ function openYard() {
 function attach(ws, req) {
   if (ws.link) return ws.link;
   const out = !!(req && req.socket && req.socket.partyOut);
-  const L = ws.link = { on: false, out, sure: null, outN: 0, inN: 0, hold: new Map(), send0: ws.send.bind(ws), rtc: false, seq: 0, ack: 0, ackAt: 0, headAt: 0, got: 0, pc: null, dc: null, seen: 0, stuck: 0, deaf: 0, slowAt: 0, tryAt: 0, rest: 0, door: null, pongAt: now(), host: myIp(req), sentAt: new Float64Array(64), n: { fast: 0, slow: 0, skip: 0, late: 0 }, rtt: null };
+  const L = ws.link = { on: false, out, sure: null, outN: 0, inN: 0, hold: new Map(), send0: ws.send.bind(ws), rtc: false, seq: 0, ack: 0, ackAt: 0, headAt: 0, got: 0, meet: null, knocks: { n: 0, at: 0 }, dc: null, seen: 0, stuck: 0, deaf: 0, slowAt: 0, tryAt: 0, rest: 0, pongAt: now(), host: myIp(req), sentAt: new Float64Array(64), n: { fast: 0, slow: 0, skip: 0, late: 0 }, rtt: null };
   ws.on('message', (raw, bin) => { if (!bin) onText(ws, L, raw); });
-  ws.on('pong', () => { L.pongAt = now(); if (out) raw(ws, SURE); }); // (밖에서 온 폰에게 5초마다 빈 글: 폰이 죽은 웹소켓을 알아채게) ws.on('close', () => drop(L));
+  ws.on('pong', () => { L.pongAt = now(); if (out) raw(ws, SURE); }); // (밖에서 온 폰에게 5초마다 빈 글: 폰이 죽은 웹소켓을 알아채게)
+  ws.on('close', () => drop(L)); // (폰이 나가면 문도 닫음)
   raw(ws, JSON.stringify({ t: 'link', v: 1, rtc: !!(rtc && (out || L.host)) }));
   if (out) { if (rtc) openYard().use(); ws.send = (x, ...rest) => (typeof x === 'string' ? sendBoth(L, x, rest) : L.send0(x, ...rest)); }
   return L;
@@ -177,27 +178,12 @@ function take(ws, L, s) {
   L.got = seq; ws.emit('message', Buffer.from(s.slice(i + 1)), false);
 }
 function signal(ws, L, m) {
-  if (m.type === 'cand' && L.door && L.door.punch) return knock(L, m.c);
+  if (m.type === 'cand') return L.meet && L.meet.knock(m.c);
   if (m.type !== 'offer' || typeof m.sdp !== 'string' || !(L.host || L.out)) return;
   drop(L);
-  const pc = L.pc = new rtc.PeerConnection('phone', { iceServers: [], bindAddress: '127.0.0.1', maxMessageSize: 16 * 1024 });
-  let port = 0, sdp = '', inside = false;
-  const answer = () => { // 문 · 답 · 안쪽 포트가 다 정해지면, 폰에게는 우리 문의 주소만 알려 줌
-    if (!sdp || !inside || L.pc !== pc) return; const bare = sdp.replace(/a=(candidate|end-of-candidates)[^\r\n]*\r?\n/g, '');
-    if (L.out) { // 밖에서 온 폰: 아는 주소를 모두 알려 주고, 나중에 더 알게 되면(공유기가 늦게 답함) 그때마다 보탬
-      const u = /a=ice-ufrag:(\S+)/.exec(bare), told = []; if (!u || D.told) return; D.told = true; D.name(u[1]);
-      const fresh = () => yardNow.list().filter((a) => !told.includes(a)).map((a) => { const n = told.push(a); return `candidate:${n} 1 UDP ${2130706431 - n * 256} ${a.replace(':', ' ')} typ host`; });
-      raw(ws, JSON.stringify({ t: 'rtc', id: m.id, type: 'answer', sdp: bare + fresh().map((c) => 'a=' + c + '\r\n').join('') }));
-      L.unwatch = yardNow.watch(() => { if (L.pc === pc) for (const c of fresh()) raw(ws, JSON.stringify({ t: 'rtc', id: m.id, cand: c })); }); return;
-    }
-    if (port) raw(ws, JSON.stringify({ t: 'rtc', id: m.id, type: 'answer', sdp: bare + `a=candidate:1 1 UDP 2130706431 ${L.host} ${port} typ host\r\na=end-of-candidates\r\n` }));
-  };
-  const yardNow = L.out ? openYard() : null, D = L.door = L.out ? yardNow.door() : door(L.host, (p) => { port = p; answer(); });
-  if (L.out) { yardNow.use(); const t = now(); L.knocks = Math.max(0, (L.knocks || 0) - (t - (L.knockAt || 0)) / 1000); L.knockAt = t; for (const c of m.sdp.match(/a=candidate[^\r\n]*/g) || []) knock(L, c); } // (폰보다 먼저 두드려야 함: 폰이 먼저 오면 어떤 공유기는 그 뒤로도 막음)
-  pc.onLocalDescription((s) => { sdp = s; answer(); });
-  pc.onLocalCandidate((c) => { const p = / UDP \d+ 127\.0\.0\.1 (\d+) /i.exec(c); if (p && !inside) { D.to(Number(p[1])); inside = true; answer(); } });
+  const P = L.meet = meet({ out: L.out, host: L.host, sdp: m.sdp, knocks: L.knocks, say: (a) => raw(ws, JSON.stringify(Object.assign({ t: 'rtc', id: m.id }, a))) }), pc = P.pc;
   pc.onDataChannel((dc) => {
-    if (L.pc !== pc) return; L.seen = now();
+    if (L.meet !== P) return; L.seen = now();
     if (dc.getLabel() === 'sure') { if (!L.out) return; dc.onMessage((x) => { if (L.sure !== dc) return; L.seen = now(); if (typeof x === 'string' && x.length <= MAX_IN) takeSure(ws, L, x); }); dc.onClosed(() => { if (L.sure === dc) L.sure = null; }); dc.onError(() => {}); L.sure = dc; return; }
     dc.onMessage((x) => { // (isAlive: 게임들이 5초마다 보는 '살아 있음'. 웹소켓만 잠깐 막힌 폰을 내보내지 않게. 12초 넘게 막혀 있으면 끊고 새로 잇는 편이 빠름)
       if (L.dc !== dc) return; L.seen = now(); if (L.seen - L.pongAt < 12000) ws.isAlive = true; if (typeof x !== 'string' || x.length > MAX_IN) return;
@@ -208,16 +194,44 @@ function signal(ws, L, m) {
     dc.onError(() => {});
     L.dc = dc; L.stuck = 0;
   });
-  pc.setRemoteDescription(m.sdp.replace(/a=candidate[^\r\n]*\r?\n/g, ''), 'offer'); // (폰의 주소는 안 씀: 폰이 우리 문을 두드리면 그때 앎)
+  P.go();
 }
-function knock(L, c) { // 폰의 바깥 주소로 먼저 두드림 (여섯 곳까지, 1초에 하나씩 다시 채워짐. 인터넷 주소만)
-  const p = / udp \d+ (\d+\.\d+\.\d+\.\d+) (\d+) typ (?:srflx|host)/i.exec(String(c || '')); if (!p || !(p[2] > 1023 && p[2] < 65536) || (privateIp(p[1]) && !process.env.OUT_STUN) || L.knocks >= 6) return;
-  L.knocks++; L.door.punch(p[1], Number(p[2]));
+function drop(L) { const P = L.meet; L.meet = L.dc = L.sure = null; if (P) P.close(); }
+
+// 폰이 보낸 제안(offer)에 답하고 문을 열어 둠. 게임 소식(위)과 음성 대화(link/voice.js)가 같이 씀. pc에 들을 것을 다 달아 둔 뒤 go()
+// o: out 밖에서 온 폰 · host 폰이 연 이 컴퓨터의 주소(같은 와이파이) · sdp 제안 · knocks { n, at } 두드린 횟수(다시 이어도 이어서 셈) · say(답) · fix(답 글) 답을 고쳐 보내야 할 때
+function meet(o) {
+  const pc = new rtc.PeerConnection('phone', { iceServers: [], bindAddress: '127.0.0.1', maxMessageSize: 16 * 1024 }), K = o.knocks || { n: 0, at: 0 };
+  let port = 0, sdp = '', inside = false, told = null, unwatch = null, shut = false;
+  const answer = () => { // 문 · 답 · 안쪽 포트가 다 정해지면, 폰에게는 우리 문의 주소만 알려 줌
+    if (!sdp || !inside || shut) return; let bare = sdp.replace(/a=(candidate|end-of-candidates)[^\r\n]*\r?\n/g, '');
+    const u = /a=ice-ufrag:(\S+)/.exec(bare); if (o.fix) bare = o.fix(bare);
+    if (o.out) { // 밖에서 온 폰: 아는 주소를 모두 알려 주고, 나중에 더 알게 되면(공유기가 늦게 답함) 그때마다 보탬
+      if (!u || told) return; told = []; D.name(u[1]);
+      const fresh = () => yardNow.list().filter((a) => !told.includes(a)).map((a) => { const n = told.push(a); return `candidate:${n} 1 UDP ${2130706431 - n * 256} ${a.replace(':', ' ')} typ host`; });
+      o.say({ type: 'answer', sdp: put(bare, fresh()) });
+      unwatch = yardNow.watch(() => { if (!shut) for (const c of fresh()) o.say({ cand: c }); }); return;
+    }
+    if (port) o.say({ type: 'answer', sdp: put(bare, [`candidate:1 1 UDP 2130706431 ${o.host} ${port} typ host`], true) });
+  };
+  const yardNow = o.out ? openYard() : null, D = o.out ? yardNow.door() : door(o.host, (p) => { port = p; answer(); });
+  const P = {
+    pc, get at() { return D.at(); }, // (at: 폰의 소식이 마지막으로 온 주소)
+    go() {
+      if (o.out) { yardNow.use(); const t = now(); K.n = Math.max(0, K.n - (t - K.at) / 1000); K.at = t; for (const c of o.sdp.match(/a=candidate[^\r\n]*/g) || []) P.knock(c); } // (폰보다 먼저 두드려야 함: 폰이 먼저 오면 어떤 공유기는 그 뒤로도 막음)
+      pc.onLocalDescription((s) => { sdp = s; answer(); });
+      pc.onLocalCandidate((c) => { const p = / UDP \d+ 127\.0\.0\.1 (\d+) /i.exec(c); if (p && !inside) { D.to(Number(p[1])); inside = true; answer(); } });
+      pc.setRemoteDescription(o.sdp.replace(/a=candidate[^\r\n]*\r?\n/g, ''), 'offer'); // (폰의 주소는 안 씀: 폰이 우리 문을 두드리면 그때 앎)
+    },
+    knock(c) { // 폰의 바깥 주소로 먼저 두드림 (여섯 곳까지, 1초에 하나씩 다시 채워짐. 인터넷 주소만)
+      if (!o.out || shut) return; const p = / udp \d+ (\d+\.\d+\.\d+\.\d+) (\d+) typ (?:srflx|host)/i.exec(String(c || '')); if (!p || !(p[2] > 1023 && p[2] < 65536) || (privateIp(p[1]) && !process.env.OUT_STUN) || K.n >= 6) return;
+      K.n++; D.punch(p[1], Number(p[2]));
+    },
+    close() { if (shut) return; shut = true; if (unwatch) unwatch(); setImmediate(() => { try { pc.close(); } catch { /* 이미 닫힘 */ } }); setTimeout(() => D.close(), 300); }, // (닫는다는 인사가 나갈 틈)
+  };
+  return P;
 }
-function drop(L) {
-  const pc = L.pc, D = L.door; L.pc = L.dc = L.door = L.sure = null; if (L.unwatch) { L.unwatch(); L.unwatch = null; } if (!pc) return;
-  setImmediate(() => { try { pc.close(); } catch { /* 이미 닫힘 */ } }); if (D) setTimeout(() => D.close(), 300); // (닫는다는 인사가 나갈 틈)
-}
+const put = (sdp, cands, end) => { const L = cands.map((c) => 'a=' + c + '\r\n').join('') + (end ? 'a=end-of-candidates\r\n' : ''); const i = sdp.indexOf('\r\nm=', sdp.indexOf('\r\nm=') + 4); return i < 0 ? sdp + L : sdp.slice(0, i + 2) + L + sdp.slice(i + 2); }; // (주소는 첫 칸(m=)의 끝에)
 
 // 자주 가는 소식 하나 보내기. 못 보냈으면(밀려 있으면) false: 다음 박자에 더 새것을 보내면 됨
 function fast(ws, text) {
@@ -245,4 +259,4 @@ function fast(ws, text) {
 }
 const path = (ws) => { const L = ws && ws.link; return !L || !L.on ? 'old' : L.dc && now() - L.seen < PING_DEAD_MS ? 'fast' : 'ws'; };
 
-module.exports = { attach, fast, path, ok: !!rtc, why };
+module.exports = { attach, fast, path, meet, usePort: (p) => { yardPort = p; }, myIp, privateIp, ok: !!rtc, why };

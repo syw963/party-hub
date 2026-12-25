@@ -1,7 +1,7 @@
 // 문: 밖(LTE · 다른 와이파이)에서 온 폰이 지나는 곳. 다리(out/tunnel.js)가 이리로 데려오면, 열쇠를 보고 허브나 지금 있는 게임으로 넘겨줌.
 //  - 이 컴퓨터 안(127.0.0.1)에만 열리고, 허브의 버튼으로 켤 때만 있음. 같은 와이파이의 폰은 여기를 안 지남
 //  - 밖에서는 주소가 하나뿐이라 쿠키 party_at('hub' 또는 게임 이름)이 '/', '/game.js', '/ws'에 누가 답할지 정함. 열쇠는 쿠키 party_key
-//  - /~in/열쇠 들어오기 · /~go/게임 넘어가기 · /~hub/ws 허브 웹소켓(어느 게임에 있든) · 나머지는 그대로 넘김
+//  - /~in/열쇠 들어오기 · /~go/게임 넘어가기 · /~hub/ws 허브 웹소켓(어느 게임에 있든) · /~hub/voice.js 음성 대화 · 나머지는 그대로 넘김
 //  - 큰 화면(/host) · 방 만들기(/edit) · /api처럼 이 컴퓨터에서만 쓰는 것은 여기서 막고, 넘길 때 '밖에서 온 사람'이라고 표시함(x-party-out) → 허브와 게임도 큰 화면 자격을 안 줌
 'use strict';
 const http = require('http');
@@ -86,7 +86,8 @@ function create({ hub, games, pub, hubPort, log = () => {} }) {
       if (tries.mine(ip)) return page(res, 429, '잠깐만요', '여러 번 틀려서 잠깐 쉬어요. 1분 뒤에 다시 해 주세요');
       if (!same(into[1])) { const full = tries.full(ip); tries.hit(ip); return page(res, full ? 429 : 403, '열쇠가 안 맞아요', '예전 링크일 수 있어요.<br>큰 화면의 QR을 다시 찍거나, 새 링크를 받아 주세요'); }
       if (req.headers['x-forwarded-proto'] === 'http' && /^[a-z0-9.-]+$/i.test(req.headers.host || '')) { res.writeHead(302, { Location: 'https://' + req.headers.host + c.url, 'Cache-Control': 'no-store' }); return res.end(); } // (비밀번호가 안 가려진 채 다니지 않게)
-      res.writeHead(302, { Location: '/', 'Cache-Control': 'no-store', 'Set-Cookie': [setCookie(req, 'party_key', key), setCookie(req, 'party_at', 'hub')] }); return res.end();
+      const to = (/[?&]to=([a-z]+)/.exec(req.url) || [])[1], g = game(to), open = (at) => { res.writeHead(302, { Location: '/', 'Cache-Control': 'no-store', 'Set-Cookie': [setCookie(req, 'party_key', key), setCookie(req, 'party_at', at)] }); res.end(); };
+      return g ? void check(g).then((ok) => open(ok ? to : 'hub')) : open('hub'); // (?to=게임: 하던 게임으로 바로. 같은 와이파이의 폰이 마이크를 켜려고 옮겨 올 때)
     }
     if (!inside(req)) { const full = stale(req, ip); return page(res, full ? 429 : 403, 'PARTY HUB', '큰 화면의 QR을 찍거나, 받은 링크로 들어와 주세요'); }
     if (!c || !get || CLOSED.test(c.p)) return no(res);
@@ -96,6 +97,7 @@ function create({ hub, games, pub, hubPort, log = () => {} }) {
       if (id === 'hub') return move(); if (!g) return no(res);
       return void check(g).then((ok) => (ok ? move() : page(res, 503, g.name, '아직 준비가 안 됐어요.<br>잠시 뒤에 다시 해 주세요', ['/~go/hub', '처음으로'])));
     }
+    if (c.p === '/~hub/voice.js') return fs.readFile(path.join(pub, 'voice.js'), (e, b) => { if (e) return no(res); res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'private, no-cache' }); res.end(b); });
     if (c.p.startsWith('/~')) return no(res);
     const g = game(cookie(req, 'party_at'));
     if (!g) return toHub(req, res, c, ip);
